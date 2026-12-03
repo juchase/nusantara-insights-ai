@@ -1,5 +1,6 @@
 import joblib
 from app.utils.preprocess import clean_text
+from app.utils.sentiment_labels import normalize_sentiment_label
 from app.config.model_paths import SENTIMENT_MODEL_PATH, SENTIMENT_VECTORIZER_PATH
 
 model = joblib.load(SENTIMENT_MODEL_PATH)
@@ -25,4 +26,4 @@ def predict_sentiment(text: str) -> str:
 
     # ML
     vec = vectorizer.transform([clean])
-    return model.predict(vec)[0]
+    return normalize_sentiment_label(model.predict(vec)[0])
