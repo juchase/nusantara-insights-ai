@@ -3,8 +3,13 @@ import { NextResponse } from "next/server";
 import { NextRequest } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../auth/[...nextauth]/route";
+import {
+  analyzeSentimentInternally,
+  SentimentInputError,
+  validateSentimentText,
+} from "@/lib/internal-sentiment-client.mjs";
 
-export async function GET(request: NextRequest) {
+export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session || !session.user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -15,6 +20,7 @@ export async function GET(request: NextRequest) {
     where: {
       product: {
         userId: session.user.id, // Melompat ke tabel Product untuk cek userId
+        dataset: { type: "REVIEW" },
       },
     },
     include: {
@@ -42,19 +48,29 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  let body: any;
+  let body: Record<string, unknown>;
   try {
-    body = await request.json();
+    const value: unknown = await request.json();
+    body = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
   } catch {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
   const { reviewText, rating, productId, aspect, reviewDate } = body ?? {};
 
+  let normalizedReviewText: string;
+  try {
+    normalizedReviewText = validateSentimentText(reviewText);
+  } catch (error) {
+    if (error instanceof SentimentInputError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+    }
+    return NextResponse.json({ error: "Invalid review text." }, { status: 400 });
+  }
+
   if (
-    typeof reviewText !== "string" || !reviewText.trim() || reviewText.length > 10000 ||
     typeof productId !== "string" || !productId ||
     !Number.isInteger(Number(rating)) || Number(rating) < 1 || Number(rating) > 5 ||
-    (reviewDate !== undefined && Number.isNaN(new Date(reviewDate).getTime()))
+    (reviewDate !== undefined && Number.isNaN(new Date(reviewDate as string | number).getTime()))
   ) {
     return NextResponse.json(
       { error: "Missing required fields" },
@@ -64,51 +80,42 @@ export async function POST(request: NextRequest) {
 
   try {
     const product = await prisma.product.findFirst({
-      where: { id: productId, userId: session.user.id },
+      where: { id: productId, userId: session.user.id, dataset: { type: "REVIEW" } },
       select: { id: true },
     });
     if (!product) {
       return NextResponse.json({ error: "Product not found" }, { status: 404 });
     }
 
-    const aiBaseUrl = process.env.AI_SERVICE_URL || process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
-    const aiRes = await fetch(
-      `${aiBaseUrl.replace(/\/$/, "")}/analyze`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ text: reviewText.trim() }),
-        signal: AbortSignal.timeout(15000),
-      },
-    );
-
-    if (!aiRes.ok) {
-      throw new Error("FastAPI service error");
+    const sentimentResult = await analyzeSentimentInternally({
+      serviceUrl: process.env.AI_SERVICE_URL || process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000",
+      secret: process.env.INTERNAL_API_SECRET,
+      text: normalizedReviewText,
+    });
+    if (sentimentResult.status !== "analyzed") {
+      const status = sentimentResult.reason === "missing_secret" || sentimentResult.reason === "unsafe_service_url" ? 503 : 502;
+      return NextResponse.json({ error: "Analisis sentimen tidak tersedia." }, { status });
     }
-
-    const aiData = await aiRes.json();
 
     // 💾 simpan ke DB PostgreSQL lewat Prisma
     const review = await prisma.review.create({
       data: {
-        reviewText: reviewText.trim(),
+        reviewText: normalizedReviewText,
         rating: Number(rating),
         productId,
         // ✅ PERBAIKAN: Hapus properti 'id: userPayload.userId' agar ID Review digenerate otomatis berupa UUID baru
-        sentiment: aiData.sentiment, // Mengambil string: 'positive' / 'negative' / 'netral'
-        aspect: aspect || "lainnya",
-        reviewDate: reviewDate ? new Date(reviewDate) : new Date(),
+        sentiment: sentimentResult.sentiment,
+        aspect: typeof aspect === "string" && aspect ? aspect : "lainnya",
+        reviewDate: reviewDate ? new Date(reviewDate as string | number) : new Date(),
       },
     });
 
     return NextResponse.json({
       data: review,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     return NextResponse.json(
-      { error: error.message || "Internal Server Error" },
+      { error: error instanceof Error ? error.message : "Internal Server Error" },
       { status: 500 },
     );
   }

@@ -33,7 +33,7 @@ def insert_prediction(
                 :prediction_date,
                 :predicted_sales,
                 :model_version,
-                :frequency
+                CAST(:frequency AS "ForecastFrequency")
             )
         """),
         {
@@ -138,6 +138,38 @@ def test_save_predictions_to_postgres(
         row[1] == "forecasting_v2:D:naive"
         for row in rows
     )
+
+
+def test_save_predictions_binds_postgres_frequency_enum_for_daily_and_weekly(
+    db_session,
+    test_product,
+):
+    product_id = test_product
+    for frequency, prediction_date in (("D", date(2024, 2, 1)), ("W", date(2024, 2, 5))):
+        inserted = save_predictions(
+            db=db_session,
+            product_id=product_id,
+            forecast_dates=[prediction_date],
+            forecast_values=[7],
+            model_version=f"forecasting_v2:{frequency}:naive",
+            frequency=frequency,
+        )
+        assert inserted == 1
+
+    rows = db_session.execute(
+        text('''
+            SELECT "freq", "predictionDate"
+            FROM "Prediction"
+            WHERE "productId" = :product_id
+            ORDER BY "freq"
+        '''),
+        {"product_id": product_id},
+    ).fetchall()
+
+    assert [(row[0], row[1].date()) for row in rows] == [
+        ("D", date(2024, 2, 1)),
+        ("W", date(2024, 2, 5)),
+    ]
 
 
 def test_daily_update_preserves_weekly_predictions(

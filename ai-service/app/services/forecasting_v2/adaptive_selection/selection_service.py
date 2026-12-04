@@ -11,8 +11,13 @@ from app.services.forecasting_v2.adaptive_selection.evaluator import (
 )
 from app.services.forecasting_v2.model_registry import (
     ModelSelection,
+    WEEKLY_REGISTRY_ISO_WEEK_COMPATIBLE,
     get_daily_model,
     get_weekly_model,
+)
+from app.services.forecasting_v2.selection_policy import (
+    ADAPTIVE_EVALUATION_VERSION,
+    STATIC_REGISTRY_EVALUATION_VERSION,
 )
 
 RE_EVALUATION_DAYS = 30
@@ -20,7 +25,7 @@ RE_EVALUATION_DAYS = 30
 
 @dataclass(frozen=True)
 class SelectionResolution:
-    selection: ModelSelection | None
+    selection: ModelSelection
     strategy: str
     fallback_required: bool
     evaluation_status: str
@@ -29,13 +34,21 @@ class SelectionResolution:
     validation_rmse: float | None
     validation_wape: float | None
     n_predictions: int
+    evaluation_version: str
+    evaluated_at: datetime | None
+    decision_recorded_at: datetime | None
 
 
 def _get_static_selection(product_id: str, frequency: str) -> ModelSelection | None:
+    if frequency == "W" and not WEEKLY_REGISTRY_ISO_WEEK_COMPATIBLE:
+        return None
     try:
-        return get_daily_model(product_id) if frequency == "D" else get_weekly_model(product_id)
+        if frequency == "D":
+            return get_daily_model(product_id)
+        if frequency == "W":
+            return get_weekly_model(product_id)
+        raise ValueError(f"Frequency tidak didukung: {frequency}")
     except (FileNotFoundError, ValueError):
-        # Missing/invalid static lock should not prevent adaptive evaluation.
         return None
 
 
@@ -43,7 +56,8 @@ def _load_saved_selection(db, product_id: str, frequency: str):
     return db.execute(text('''
         SELECT "selectedModel", "selectionReason", "validationMae",
                "validationRmse", "validationWape", "nPredictions",
-               "evaluationStatus", "dataPoints", "evaluatedAt"
+               "evaluationStatus", "evaluationVersion", "dataPoints",
+               "evaluatedAt", "updatedAt", strategy
         FROM "ForecastModelSelection"
         WHERE "productId" = :product_id AND frequency = :frequency
         LIMIT 1
@@ -53,6 +67,11 @@ def _load_saved_selection(db, product_id: str, frequency: str):
 def _should_reevaluate(saved, current_points: int) -> bool:
     if saved is None:
         return True
+    if saved.get("strategy") != "adaptive_selection":
+        return True
+    if saved.get("evaluationVersion") != ADAPTIVE_EVALUATION_VERSION:
+        return True
+
     previous_points = int(saved["dataPoints"] or 0)
     added_threshold = max(8, int(previous_points * 0.20))
     evaluated_at = saved["evaluatedAt"]
@@ -63,7 +82,23 @@ def _should_reevaluate(saved, current_points: int) -> bool:
     return data_grew or age_expired
 
 
-def _save_selection(db, product_id: str, frequency: str, result: AdaptiveSelectionResult) -> None:
+def _persist_selection(
+    db,
+    product_id: str,
+    frequency: str,
+    *,
+    model_name: str,
+    selection_reason: str,
+    strategy: str,
+    validation_mae: float | None,
+    validation_rmse: float | None,
+    validation_wape: float | None,
+    n_predictions: int,
+    evaluation_status: str,
+    evaluation_version: str,
+    data_points: int,
+    evaluated_at: datetime,
+) -> None:
     db.execute(text('''
         INSERT INTO "ForecastModelSelection" (
             id, "productId", frequency, "selectedModel", "selectionReason",
@@ -72,8 +107,8 @@ def _save_selection(db, product_id: str, frequency: str, result: AdaptiveSelecti
             "dataPoints", "dataVersion", "evaluatedAt", "createdAt", "updatedAt"
         ) VALUES (
             gen_random_uuid()::text, :product_id, :frequency, :selected_model, :selection_reason,
-            'adaptive_selection', :validation_mae, :validation_rmse, :validation_wape,
-            :n_predictions, :evaluation_status, 'v1', :data_points, NULL,
+            :strategy, :validation_mae, :validation_rmse, :validation_wape,
+            :n_predictions, :evaluation_status, :evaluation_version, :data_points, NULL,
             :evaluated_at, NOW(), NOW()
         )
         ON CONFLICT ("productId", frequency) DO UPDATE SET
@@ -92,24 +127,67 @@ def _save_selection(db, product_id: str, frequency: str, result: AdaptiveSelecti
     '''), {
         "product_id": product_id,
         "frequency": frequency,
-        "selected_model": result.selected_model,
-        "selection_reason": result.selection_reason,
-        "validation_mae": result.validation_mae,
-        "validation_rmse": result.validation_rmse,
-        "validation_wape": result.validation_wape,
-        "n_predictions": result.n_predictions,
-        "evaluation_status": result.evaluation_status,
-        "data_points": result.data_points,
-        "evaluated_at": result.evaluated_at.replace(tzinfo=None),
+        "selected_model": model_name,
+        "selection_reason": selection_reason,
+        "strategy": strategy,
+        "validation_mae": validation_mae,
+        "validation_rmse": validation_rmse,
+        "validation_wape": validation_wape,
+        "n_predictions": n_predictions,
+        "evaluation_status": evaluation_status,
+        "evaluation_version": evaluation_version,
+        "data_points": data_points,
+        "evaluated_at": evaluated_at.replace(tzinfo=None),
     })
 
 
-def _as_resolution(saved) -> SelectionResolution:
+def _save_adaptive_selection(db, product_id: str, frequency: str, result: AdaptiveSelectionResult) -> None:
+    _persist_selection(
+        db,
+        product_id,
+        frequency,
+        model_name=result.selected_model,
+        selection_reason=result.selection_reason,
+        strategy="adaptive_selection",
+        validation_mae=result.validation_mae,
+        validation_rmse=result.validation_rmse,
+        validation_wape=result.validation_wape,
+        n_predictions=result.n_predictions,
+        evaluation_status=result.evaluation_status,
+        evaluation_version=ADAPTIVE_EVALUATION_VERSION,
+        data_points=result.data_points,
+        evaluated_at=result.evaluated_at,
+    )
+
+
+def _save_static_selection(db, product_id: str, frequency: str, history, selection: ModelSelection) -> None:
+    # The schema has no registry provenance timestamp. evaluatedAt records when
+    # this decision was applied; the original CSV evaluation time is unknown.
+    _persist_selection(
+        db,
+        product_id,
+        frequency,
+        model_name=selection.model_name,
+        selection_reason=selection.selection_reason,
+        strategy="static_registry",
+        validation_mae=selection.validation_mae,
+        validation_rmse=selection.validation_rmse,
+        validation_wape=selection.validation_wape,
+        n_predictions=selection.n_predictions,
+        evaluation_status="success",
+        evaluation_version=STATIC_REGISTRY_EVALUATION_VERSION,
+        data_points=len(history),
+        evaluated_at=datetime.now(timezone.utc),
+    )
+
+
+def _as_resolution(saved, product_id: str, frequency: str) -> SelectionResolution:
+    if saved is None:
+        raise RuntimeError("Model selection was not persisted or could not be reloaded.")
     status = str(saved["evaluationStatus"])
-    fallback = status != "success"
     selection = ModelSelection(
-        product_id="",
-        frequency="",
+        product_id=product_id,
+        frequency="daily" if frequency == "D" else "weekly",
         model_name=str(saved["selectedModel"]),
         selection_reason=str(saved["selectionReason"]),
         validation_mae=float(saved["validationMae"]) if saved["validationMae"] is not None else None,
@@ -119,39 +197,36 @@ def _as_resolution(saved) -> SelectionResolution:
     )
     return SelectionResolution(
         selection=selection,
-        strategy="adaptive_selection" if not fallback else "naive_fallback",
-        fallback_required=fallback,
+        strategy=str(saved["strategy"]),
+        fallback_required=status != "success",
         evaluation_status=status,
         selection_reason=selection.selection_reason,
         validation_mae=selection.validation_mae,
         validation_rmse=selection.validation_rmse,
         validation_wape=selection.validation_wape,
         n_predictions=selection.n_predictions,
+        evaluation_version=str(saved["evaluationVersion"]),
+        evaluated_at=saved["evaluatedAt"] if saved["strategy"] == "adaptive_selection" else None,
+        decision_recorded_at=saved["updatedAt"],
     )
 
 
 def resolve_selection(db, product_id: str, frequency: str, history) -> SelectionResolution:
-    # Phase 3.6 static decisions remain authoritative and untouched.
+    if frequency not in {"D", "W"}:
+        raise ValueError("Frequency harus D atau W.")
+
     static = _get_static_selection(product_id, frequency)
     if static is not None:
-        return SelectionResolution(
-            selection=static,
-            strategy="validation_selected",
-            fallback_required=False,
-            evaluation_status="success",
-            selection_reason=static.selection_reason,
-            validation_mae=static.validation_mae,
-            validation_rmse=static.validation_rmse,
-            validation_wape=static.validation_wape,
-            n_predictions=static.n_predictions,
-        )
+        _save_static_selection(db, product_id, frequency, history, static)
+        db.flush()
+        return _as_resolution(_load_saved_selection(db, product_id, frequency), product_id, frequency)
 
     saved = _load_saved_selection(db, product_id, frequency)
     if saved is not None and not _should_reevaluate(saved, len(history)):
-        return _as_resolution(saved)
+        return _as_resolution(saved, product_id, frequency)
 
     result = run_adaptive_evaluation(history, frequency)
-    _save_selection(db, product_id, frequency, result)
+    _save_adaptive_selection(db, product_id, frequency, result)
     db.flush()
     refreshed = _load_saved_selection(db, product_id, frequency)
-    return _as_resolution(refreshed)
+    return _as_resolution(refreshed, product_id, frequency)

@@ -17,7 +17,7 @@ export async function GET(
   }
 
   const product = await prisma.product.findFirst({
-    where: { id: productId, userId: session.user.id },
+    where: { id: productId, userId: session.user.id, dataset: { type: "SALES" } },
     select: { id: true },
   });
   if (!product) return NextResponse.json({ error: "Produk tidak ditemukan" }, { status: 404 });

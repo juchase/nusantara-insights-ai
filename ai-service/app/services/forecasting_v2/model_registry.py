@@ -7,6 +7,9 @@ import pandas as pd
 BASE_DIR = Path(__file__).resolve().parent
 DAILY_SELECTION_FILE = BASE_DIR / "model_selection" / "daily_validation_selection.csv"
 WEEKLY_SELECTION_FILE = BASE_DIR / "model_selection" / "weekly_validation_selection.csv"
+# The weekly CSV predates ISO Monday-Sunday aggregation. Preserve the artifact,
+# but do not use its model or metrics until it has been recalculated.
+WEEKLY_REGISTRY_ISO_WEEK_COMPATIBLE = False
 REQUIRED_COLUMNS = {"product_id", "frequency", "selected_model", "selection_reason", "fallback_applied", "validation_mae", "validation_rmse", "validation_wape", "n_predictions"}
 SUPPORTED_MODELS = {"naive", "sma", "wma", "ses", "holt", "holt_winters_7", "sarima_7", "prophet", "croston", "sba", "tsb", "arima"}
 

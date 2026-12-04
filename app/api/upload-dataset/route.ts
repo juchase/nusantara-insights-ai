@@ -1,14 +1,127 @@
 // app/api/upload/route.ts (Next.js)
 
 import { NextRequest, NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
+import { createHash, randomUUID } from "node:crypto";
 import Papa from "papaparse";
 import { prisma } from "@/lib/prisma";
 import { extractAspect } from "@/lib/aspect-extractor";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../auth/[...nextauth]/route";
+import {
+  analyzeSentimentInternally,
+  createSentimentAnalysisSummary,
+  recordSentimentAnalysisOutcome,
+  sentimentForReviewPersistence,
+} from "@/lib/internal-sentiment-client.mjs";
+import { requestInternalService } from "@/lib/internal-api-client.mjs";
+import { summarizeUploadAiPipeline } from "@/lib/upload-ai-pipeline.mjs";
+import {
+  buildSentimentAnalysisPersistence,
+  createReviewPersistenceCounts,
+  formatReviewUploadNotification,
+  recordSentimentAnalysisAttempt,
+} from "@/lib/review-upload-persistence.mjs";
+import {
+  isValidSalesQuantity,
+  MAX_CSV_RECORDS,
+  findDuplicateSalesRowIndexes,
+  readExternalProductKey,
+} from "@/lib/sales-upload-validation.mjs";
+import {
+  buildUploadFinalization,
+  runOptionalUploadAction,
+} from "@/lib/dataset-upload-lifecycle.mjs";
+import {
+  buildUploadBatchPlan,
+  classifyUploadRecovery,
+  summarizeUploadBatches,
+  uploadBatchesNeedingClaim,
+  uploadPlanMatches,
+  uploadTotalsReconcile,
+} from "@/lib/upload-batch-ledger.mjs";
+import {
+  claimUploadBatch,
+  commitClaimedUploadBatch,
+  markUploadBatchFailed,
+  renewUploadBatchLease,
+} from "@/lib/upload-batch-persistence.mjs";
+import { runUploadTestHook } from "@/lib/upload-test-hook.mjs";
+import { isUploadedFile } from "@/lib/upload-file-validation.mjs";
 
-const AI_URL = process.env.AI_SERVICE_URL || process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
+const AI_URL = process.env.AI_SERVICE_URL;
 const INTERNAL_API_SECRET = process.env.INTERNAL_API_SECRET;
+type CsvRow = Record<string, unknown>;
+type UploadBatchRecord = {
+  id: string;
+  batchNumber: number;
+  sourceRecordStart: number;
+  sourceRecordEndExclusive: number;
+  recordCount: number;
+  status: "PENDING" | "PROCESSING" | "COMPLETED" | "FAILED";
+  leaseExpiresAt: Date | null;
+  acceptedCount: number;
+  rejectedCount: number;
+  reviewCreatedCount: number;
+  reviewMatchedCount: number;
+};
+type UploadRunRecord = {
+  id: string;
+  datasetId: string;
+  ownerUserId: string;
+  status: "PROCESSING" | "COMPLETED";
+  checksum: string;
+  datasetType: string;
+  expectedBatchCount: number;
+  expectedRecordCount: number;
+  preRejectedCount: number;
+  batches: UploadBatchRecord[];
+  dataset?: {
+    id: string;
+    type: string;
+    status: string;
+    rowsAccepted: number;
+    rowsRejected: number;
+    checksum: string | null;
+    ownerUserId: string;
+    sourceSystem: string | null;
+  };
+};
+const SAFE_UPLOAD_ERROR_CODES = new Set([
+  "UPLOAD_BATCH_CLAIM_LOST",
+  "UPLOAD_VALIDATED_ROW_DATE_INVALID",
+  "UPLOAD_VALIDATED_REVIEW_INVALID",
+  "UPLOAD_VALIDATED_SALES_INVALID",
+  "UPLOAD_RUN_NOT_FOUND",
+  "UPLOAD_BATCH_TOTALS_UNCONFIRMED",
+  "UPLOAD_FINALIZATION_UNCONFIRMED",
+  "UPLOAD_FINAL_TOTALS_MISMATCH",
+]);
+
+function safeUpstreamCategory(status: number): string {
+  return status === 401 || status === 403
+    ? "authentication_rejected"
+    : "upstream_http_error";
+}
+
+function prismaErrorCode(error: unknown): string | undefined {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string"
+  )
+    return error.code;
+  return undefined;
+}
+
+function safeUploadErrorCategory(error: unknown): string {
+  const code = prismaErrorCode(error);
+  if (code && /^[A-Z0-9_]{1,40}$/.test(code)) return code;
+  if (error instanceof Error && SAFE_UPLOAD_ERROR_CODES.has(error.message))
+    return error.message.toLowerCase();
+  return "unexpected";
+}
 
 function parseDateOnly(value: unknown): Date | null {
   if (value === null || value === undefined) {
@@ -58,23 +171,169 @@ function parseDateOnly(value: unknown): Date | null {
 }
 
 export async function POST(req: NextRequest) {
+  let createdDatasetId: string | null = null;
+  let createdDatasetType: "REVIEW" | "SALES" | null = null;
+  let success = 0;
+  let skipped = 0;
+  let totalUploadRows = 0;
   try {
-    const formData = await req.formData();
-    const file = formData.get("file") as File;
+    const session = await getServerSession(authOptions);
+    if (!session?.user?.id)
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-    if (!file) {
+    const formData = await req.formData();
+    const fileValue = formData.get("file");
+    const uploadId = formData.get("uploadId");
+
+    if (!isUploadedFile(fileValue)) {
       return NextResponse.json({ error: "No file uploaded" }, { status: 400 });
+    }
+    const file = fileValue;
+    if (!file.name.toLowerCase().endsWith(".csv")) {
+      return NextResponse.json(
+        { error: "Format yang didukung hanya CSV" },
+        { status: 400 },
+      );
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: "Ukuran berkas maksimal 5MB" },
+        { status: 413 },
+      );
+    }
+    const datasetType = formData.get("datasetType");
+    if (datasetType !== "REVIEW" && datasetType !== "SALES") {
+      return NextResponse.json(
+        { error: "datasetType harus REVIEW atau SALES" },
+        { status: 400 },
+      );
+    }
+    if (
+      typeof uploadId !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        uploadId,
+      )
+    ) {
+      return NextResponse.json(
+        { error: "Identitas percobaan upload tidak valid" },
+        { status: 400 },
+      );
     }
 
     const csvText = await file.text();
     const parsed = Papa.parse(csvText, { header: true, skipEmptyLines: true });
-    const data = parsed.data as any[];
-    console.log("📊 TOTAL BARIS DATA CSV:", data.length);
-
-    const session = await getServerSession(authOptions);
-    if (!session || !session.user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    if (parsed.errors.length > 0) {
+      return NextResponse.json(
+        { error: "Struktur CSV tidak valid" },
+        { status: 400 },
+      );
     }
+    const normalize = (obj: CsvRow): CsvRow => {
+      const newObj: CsvRow = {};
+      for (const key in obj) newObj[key.trim().toLowerCase()] = obj[key];
+      return newObj;
+    };
+    const parsedRows = parsed.data as CsvRow[];
+    if (parsedRows.length > MAX_CSV_RECORDS) {
+      return NextResponse.json(
+        {
+          error: `CSV melebihi batas ${MAX_CSV_RECORDS.toLocaleString("id-ID")} record. Pecah berkas menjadi beberapa upload.`,
+          validation: {
+            maximumRecords: MAX_CSV_RECORDS,
+            receivedRecords: parsedRows.length,
+          },
+        },
+        { status: 413 },
+      );
+    }
+    const hasOppositeTypeRows = parsedRows.some((item) => {
+      const row = normalize(item);
+      const hasReview =
+        String(row.reviewtext ?? row.review ?? row.review_text ?? "").trim() !==
+        "";
+      const sales = row.sales ?? row.quantity;
+      const hasSales =
+        sales !== undefined && sales !== null && String(sales).trim() !== "";
+      return datasetType === "REVIEW" ? hasSales : hasReview;
+    });
+    if (hasOppositeTypeRows) {
+      return NextResponse.json(
+        { error: `Dataset ${datasetType} tidak boleh berisi record tipe lain` },
+        { status: 400 },
+      );
+    }
+    let duplicateSalesRows: number[] = [];
+    let duplicateSalesRowIndexes = new Set<number>();
+    if (datasetType === "SALES") {
+      duplicateSalesRowIndexes = findDuplicateSalesRowIndexes(
+        parsedRows.map((item, index) => {
+          const row = normalize(item);
+          const externalKey = readExternalProductKey(row);
+          const date = parseDateOnly(row.date ?? row.review_date);
+          // Rows without an explicit key are distinct Products; invalid dates
+          // cannot participate in a valid duplicate Product/date identity.
+          return {
+            productKey:
+              externalKey === null ? `row:${index}` : `external:${externalKey}`,
+            dateKey: date?.toISOString() ?? `invalid:${index}`,
+          };
+        }),
+      );
+      duplicateSalesRows = [...duplicateSalesRowIndexes]
+        .map((index) => index + 2)
+        .sort((a, b) => a - b);
+    }
+
+    const data = parsedRows.flatMap((item, index) => {
+      const row = normalize(item);
+      const date = parseDateOnly(row.date ?? row.review_date);
+
+      if (!date) return [];
+
+      const record = {
+        row: item,
+        sourceRecordNumber: index + 2,
+      };
+
+      if (datasetType === "REVIEW") {
+        const review = String(
+          row.reviewtext ?? row.review ?? row.review_text ?? "",
+        ).trim();
+
+        const rating = Number(row.rating);
+
+        const isValidReview =
+          Boolean(review) &&
+          Number.isInteger(rating) &&
+          rating >= 1 &&
+          rating <= 5;
+
+        return isValidReview ? [record] : [];
+      }
+
+      if (duplicateSalesRowIndexes.has(index)) return [];
+
+      if (datasetType === "SALES") {
+        const sales = row.sales ?? row.quantity;
+
+        if (!isValidSalesQuantity(sales)) return [];
+      }
+
+      return [record];
+    });
+
+    const initiallyRejected = parsedRows.length - data.length;
+    totalUploadRows = parsedRows.length;
+    skipped = initiallyRejected;
+    if (data.length === 0)
+      return NextResponse.json(
+        {
+          error: `CSV tidak berisi record ${datasetType} yang dapat diproses`,
+          validation: { duplicateSalesRows },
+        },
+        { status: 400 },
+      );
+    console.log("📊 TOTAL BARIS DATA CSV:", data.length);
 
     const user = await prisma.user.findUnique({
       where: { id: session.user.id },
@@ -86,268 +345,726 @@ export async function POST(req: NextRequest) {
 
     const BATCH_SIZE = 50;
     const CONCURRENT_LIMIT = 5;
+    const batchPlan = buildUploadBatchPlan(data, BATCH_SIZE);
+    const preRejectedCount = parsedRows.length - data.length;
 
-    let success = 0;
-    let skipped = 0;
+    const sentimentAnalysisSummary = createSentimentAnalysisSummary();
+    const sentimentAnalysisAttempts = {
+      total: 0,
+      ...createSentimentAnalysisSummary(),
+    };
+    const reviewPersistenceCounts = createReviewPersistenceCounts();
+    const requestReviewPersistenceCounts = createReviewPersistenceCounts();
 
     const salesProductIds = new Set<string>();
 
-    const normalize = (obj: any) => {
-      const newObj: any = {};
-      for (const key in obj) {
-        newObj[key.trim().toLowerCase()] = obj[key];
-      }
-      return newObj;
+    const checksum = createHash("sha256")
+      .update(Buffer.from(await file.arrayBuffer()))
+      .digest("hex");
+    let dataset: {
+      id: string;
+      type: string;
+      status: string;
+      rowsAccepted: number;
+      rowsRejected: number;
+      checksum?: string | null;
     };
+    let uploadRun: UploadRunRecord;
+    try {
+      const created = await prisma.$transaction(async (tx) => {
+        const createdDataset = await tx.dataset.create({
+          data: {
+            id: uploadId,
+            ownerUserId: user.id,
+            type: datasetType,
+            source: file.name,
+            sourceSystem: "CSV_UPLOAD",
+            displayName: file.name,
+            checksum,
+            status: "PROCESSING",
+            schemaVersion: "mf02-v1",
+          },
+        });
+        const createdRun = await tx.datasetUploadRun.create({
+          data: {
+            uploadAttemptId: uploadId,
+            checksum,
+            datasetType,
+            expectedBatchCount: batchPlan.length,
+            expectedRecordCount: data.length,
+            preRejectedCount,
 
-    const productCache = new Map<string, string>();
+            // Hubungkan Dataset melalui composite unique relation.
+            dataset: {
+              connect: {
+                id_ownerUserId: {
+                  id: createdDataset.id,
+                  ownerUserId: user.id,
+                },
+              },
+            },
 
-    // ── PROSES SEMUA BATCH ──────────────────────────────────────────────────
-    for (let i = 0; i < data.length; i += BATCH_SIZE) {
-      const batch = data.slice(i, i + BATCH_SIZE);
-      console.log(`📦 Memproses Batch ke-${Math.floor(i / BATCH_SIZE) + 1}`);
-
-      // Daftarkan produk secara sinkronus sebelum Promise.all
-      for (const item of batch) {
-        const normalized = normalize(item);
-        const productName = (normalized.product || "General Product").trim();
-
-        if (!productCache.has(productName)) {
-          let product = await prisma.product.findFirst({
-            where: { name: productName, userId: user.id },
-          });
-          if (!product) {
-            product = await prisma.product.create({
-              data: { name: productName, userId: user.id },
-            });
-            console.log(`✨ Produk baru dibuat: ${productName}`);
-          }
-          productCache.set(productName, product.id);
-        }
-      }
-
-      // Proses ulasan dan sales secara async per chunk
-      for (let j = 0; j < batch.length; j += CONCURRENT_LIMIT) {
-        const chunk = batch.slice(j, j + CONCURRENT_LIMIT);
-
-        const results = await Promise.all(
-          chunk.map(async (item) => {
-            const normalized = normalize(item);
-
-            const productName = String(
-              normalized.product || "General Product",
-            ).trim();
-
-            const productId = productCache.get(productName);
-
-            if (!productId) {
-              console.error(`Produk tidak ditemukan: ${productName}`);
-              return false;
-            }
-
-            const reviewText = String(
-              normalized.reviewtext ||
-                normalized.review ||
-                normalized.review_text ||
-                "",
-            ).trim();
-
-            const dateValue = normalized.date || normalized.review_date;
-
-            // Tanggal wajib valid jika baris berisi review atau sales.
-            if (!dateValue) {
-              console.warn(`Tanggal kosong: ${productName}`);
-              return false;
-            }
-
-            const recordDate = parseDateOnly(dateValue);
-
-            console.log("[UPLOAD DATE DEBUG]", {
-              product: productName,
-              rawDate: dateValue,
-              parsedDate: recordDate?.toISOString() ?? null,
-            });
-
-            if (!recordDate) {
-              console.warn(`Tanggal tidak valid: ${dateValue}`);
-              return false;
-            }
-
-            if (Number.isNaN(recordDate.getTime())) {
-              console.warn(`Tanggal tidak valid: ${dateValue}`);
-              return false;
-            }
-
-            let rowProcessed = false;
-
-            // ==========================================
-            // 1. SIMPAN SALES SECARA INDEPENDEN
-            // ==========================================
-            const rawSales = normalized.sales;
-            const hasSales =
-              rawSales !== undefined &&
-              rawSales !== null &&
-              String(rawSales).trim() !== "";
-
-            if (hasSales) {
-              const salesValue = Number(rawSales);
-
-              if (Number.isInteger(salesValue) && salesValue >= 0) {
-                try {
-                  const savedSales = await prisma.sales.upsert({
-                    where: {
-                      productId_date: {
-                        productId,
-                        date: recordDate,
-                      },
-                    },
-                    update: {
-                      quantity: salesValue,
-                    },
-                    create: {
-                      productId,
-                      date: recordDate,
-                      quantity: salesValue,
-                    },
-                  });
-
-                  console.log("[DB SALES SAVED]", {
-                    id: savedSales.id,
-                    productId: savedSales.productId,
-                    quantity: savedSales.quantity,
-                  });
-
-                  salesProductIds.add(productId);
-                  rowProcessed = true;
-                } catch (error) {
-                  console.error(`Gagal menyimpan sales ${productName}:`, error);
-                }
-              } else {
-                console.warn(`Nilai sales tidak valid: ${rawSales}`);
-              }
-            }
-
-            // ==========================================
-            // 2. SIMPAN REVIEW JIKA ADA TEKS ULASAN
-            // ==========================================
-            if (reviewText) {
-              const rating = Number(normalized.rating);
-
-              // Rating harus 1-5. Jangan membuat rating default.
-              if (Number.isInteger(rating) && rating >= 1 && rating <= 5) {
-                try {
-                  const aspect = extractAspect(reviewText);
-                  let sentiment = "neutral";
-
-                  try {
-                    const controller = new AbortController();
-                    const timeoutId = setTimeout(
-                      () => controller.abort(),
-                      3000,
-                    );
-
-                    try {
-                      const aiRes = await fetch(`${AI_URL}/analyze`, {
-                        method: "POST",
-                        headers: {
-                          "Content-Type": "application/json",
-                        },
-                        body: JSON.stringify({
-                          text: reviewText,
-                        }),
-                        signal: controller.signal,
-                      });
-
-                      if (aiRes.ok) {
-                        const aiData = await aiRes.json();
-                        sentiment = aiData?.sentiment || "neutral";
-                      }
-                    } finally {
-                      clearTimeout(timeoutId);
-                    }
-                  } catch {
-                    sentiment = "neutral";
-                  }
-
-                  const savedReview = await prisma.review.upsert({
-                    where: {
-                      productId_reviewText_reviewDate: {
-                        productId,
-                        reviewText,
-                        reviewDate: recordDate,
-                      },
-                    },
-                    update: {},
-                    create: {
-                      productId,
-                      reviewText,
-                      rating,
-                      reviewDate: recordDate,
-                      sentiment,
-                      aspect,
-                    },
-                  });
-
-                  console.log("[DB REVIEW SAVED]", {
-                    id: savedReview.id,
-                    productId: savedReview.productId,
-                    rating: savedReview.rating,
-                  });
-
-                  rowProcessed = true;
-                } catch (error: any) {
-                  if (error?.code === "P2002") {
-                    console.warn(`Review duplikat dilewati: ${productName}`);
-                  } else {
-                    console.error(
-                      `Gagal menyimpan review ${productName}:`,
-                      error,
-                    );
-                  }
-                }
-              } else {
-                console.warn(
-                  `Review dilewati karena rating tidak valid: ${productName}`,
-                );
-              }
-            }
-
-            return rowProcessed;
-          }),
+            // ownerUserId dan uploadRunId diwariskan
+            // melalui relasi nested create.
+            batches: {
+              create: batchPlan.map(
+                ({
+                  batchNumber,
+                  sourceRecordStart,
+                  sourceRecordEndExclusive,
+                  recordCount,
+                }) => ({
+                  batchNumber,
+                  sourceRecordStart,
+                  sourceRecordEndExclusive,
+                  recordCount,
+                }),
+              ),
+            },
+          },
+          include: {
+            batches: {
+              orderBy: { batchNumber: "asc" },
+            },
+          },
+        });
+        return { dataset: createdDataset, uploadRun: createdRun };
+      });
+      dataset = created.dataset;
+      uploadRun = created.uploadRun;
+    } catch (error: unknown) {
+      if (prismaErrorCode(error) !== "P2002") throw error;
+      const existingRun = await prisma.datasetUploadRun.findFirst({
+        where: { uploadAttemptId: uploadId, ownerUserId: user.id },
+        include: {
+          dataset: {
+            select: {
+              id: true,
+              type: true,
+              status: true,
+              rowsAccepted: true,
+              rowsRejected: true,
+              checksum: true,
+              ownerUserId: true,
+              sourceSystem: true,
+            },
+          },
+          batches: { orderBy: { batchNumber: "asc" } },
+        },
+      });
+      if (!existingRun) {
+        const legacy = await prisma.dataset.findFirst({
+          where: {
+            id: uploadId,
+            ownerUserId: user.id,
+            sourceSystem: "CSV_UPLOAD",
+          },
+          select: {
+            id: true,
+            type: true,
+            status: true,
+            rowsAccepted: true,
+            rowsRejected: true,
+          },
+        });
+        if (legacy)
+          return NextResponse.json(
+            {
+              error:
+                "Dataset lama tidak memiliki checkpoint upload; hasilnya perlu pemeriksaan sebelum retry.",
+              dataset: { ...legacy, status: "UNKNOWN" },
+              recovery: {
+                status: "UNKNOWN",
+                retryAllowed: false,
+                action: "OPERATOR_REVIEW_REQUIRED",
+              },
+              statusUrl: `/api/datasets/${encodeURIComponent(legacy.id)}`,
+            },
+            { status: 202 },
+          );
+        return NextResponse.json(
+          { error: "ID percobaan upload sudah terikat ke file lain" },
+          { status: 409 },
         );
-
-        success += results.filter(Boolean).length;
-        skipped += results.length - results.filter(Boolean).length;
       }
-    }
-
-    // ── Setelah SEMUA review tersimpan, update keyword summary untuk setiap produk ──
-    console.log("🔄 Memperbarui Keyword Summary untuk semua produk...");
-    for (const [productName, productId] of productCache.entries()) {
-      try {
-        const response = await fetch(
-          `${AI_URL}/update-keyword-summary/${productId}`,
+      uploadRun = existingRun;
+      if (
+        !uploadPlanMatches(uploadRun, {
+          checksum,
+          datasetType,
+          plan: batchPlan,
+          expectedRecordCount: data.length,
+          preRejectedCount,
+        })
+      )
+        return NextResponse.json(
           {
-            method: "POST",
+            error:
+              "Identitas upload atau rencana batch tidak cocok; retry ditolak.",
+          },
+          { status: 409 },
+        );
+      if (
+        uploadRun.datasetId !== uploadId ||
+        uploadRun.ownerUserId !== user.id ||
+        !uploadRun.dataset ||
+        uploadRun.dataset.id !== uploadId ||
+        uploadRun.dataset.sourceSystem !== "CSV_UPLOAD" ||
+        uploadRun.dataset.ownerUserId !== user.id ||
+        uploadRun.dataset.type !== datasetType ||
+        uploadRun.dataset.checksum !== checksum
+      ) {
+        return NextResponse.json(
+          { error: "Identitas Dataset ledger tidak konsisten; retry ditolak." },
+          { status: 409 },
+        );
+      }
+      dataset = uploadRun.dataset;
+      const classified = classifyUploadRecovery(uploadRun);
+      const recovery =
+        classified.status === "COMPLETED" &&
+        !uploadTotalsReconcile(uploadRun, uploadRun.batches)
+          ? { status: "UNKNOWN", retryAllowed: false }
+          : classified;
+      if (
+        recovery.status === "COMPLETED" &&
+        !["PROCESSED", "PARTIAL"].includes(dataset.status)
+      ) {
+        return NextResponse.json(
+          { error: "Status Dataset dan ledger upload tidak konsisten." },
+          { status: 409 },
+        );
+      }
+      if (recovery.status !== "COMPLETED" && dataset.status !== "PROCESSING") {
+        return NextResponse.json(
+          {
+            error:
+              "Status Dataset dan ledger upload tidak konsisten; retry ditolak.",
+          },
+          { status: 409 },
+        );
+      }
+      if (recovery.status === "COMPLETED")
+        return NextResponse.json(
+          {
+            message: "Upload sebelumnya sudah tersimpan lengkap.",
+            dataset: {
+              id: dataset.id,
+              type: dataset.type,
+              status: dataset.status,
+            },
+            success: dataset.rowsAccepted,
+            skipped: dataset.rowsRejected,
+            existing: true,
+            recovery,
+            statusUrl: `/api/datasets/${encodeURIComponent(dataset.id)}`,
+          },
+          { status: 200 },
+        );
+      if (recovery.status === "RUNNING" || recovery.status === "UNKNOWN")
+        return NextResponse.json(
+          {
+            message:
+              recovery.status === "RUNNING"
+                ? "Upload masih diproses oleh worker aktif."
+                : "Hasil upload belum dapat dipastikan.",
+            dataset: {
+              id: dataset.id,
+              type: dataset.type,
+              status:
+                recovery.status === "UNKNOWN" ? "UNKNOWN" : dataset.status,
+            },
+            existing: true,
+            recovery: {
+              ...recovery,
+              action: recovery.retryAllowed
+                ? "RETRY_SAME_UPLOAD"
+                : "OPERATOR_REVIEW_REQUIRED",
+            },
+            statusUrl: `/api/datasets/${encodeURIComponent(dataset.id)}`,
+          },
+          { status: 202 },
+        );
+    }
+    createdDatasetId = dataset.id;
+    createdDatasetType = datasetType;
+    const productCache = new Map<string, { id: string; name: string }>();
+    let batchFailure: { batchNumber: number; category: string } | null = null;
+    let claimedAnyBatch = false;
+
+    const batchesToClaim = new Set(
+      uploadBatchesNeedingClaim(uploadRun.batches).map(
+        (batch) => batch.batchNumber,
+      ),
+    );
+    for (const planned of batchPlan) {
+      if (!batchesToClaim.has(planned.batchNumber)) continue;
+      const batchRecord = uploadRun.batches.find(
+        (item: { batchNumber: number }) =>
+          item.batchNumber === planned.batchNumber,
+      );
+      if (!batchRecord) continue;
+      const workerToken = randomUUID();
+      const claimed = await claimUploadBatch(prisma, {
+        batchId: batchRecord.id,
+        uploadRunId: uploadRun.id,
+        ownerUserId: user.id,
+        workerToken,
+      });
+      // Never skip an earlier batch owned by a competing worker. A concurrent
+      // request may have taken the next batch from the same stale run snapshot.
+      if (!claimed) break;
+      claimedAnyBatch = true;
+
+      const prepared: Array<{
+        row: CsvRow;
+        productName: string;
+        externalProductKey: string | null;
+        category: string | null;
+        date: Date;
+        reviewText: string;
+        rating: number | null;
+        aspect: string | null;
+        sentiment: string | null;
+        sentimentResult: Awaited<
+          ReturnType<typeof analyzeSentimentInternally>
+        > | null;
+      }> = [];
+
+      try {
+        await runUploadTestHook("after-batch-claim", uploadId);
+        for (
+          let start = 0;
+          start < planned.records.length;
+          start += CONCURRENT_LIMIT
+        ) {
+          const stillOwned = await renewUploadBatchLease(prisma, {
+            batchId: batchRecord.id,
+            ownerUserId: user.id,
+            workerToken,
+          });
+          if (!stillOwned) throw new Error("UPLOAD_BATCH_CLAIM_LOST");
+          const chunk = planned.records.slice(start, start + CONCURRENT_LIMIT);
+          const chunkPrepared = await Promise.all(
+            chunk.map(async ({ row }) => {
+              const normalized = normalize(row);
+              const productName =
+                String(normalized.product ?? "Produk tanpa nama").trim() ||
+                "Produk tanpa nama";
+              const reviewText = String(
+                normalized.reviewtext ??
+                  normalized.review ??
+                  normalized.review_text ??
+                  "",
+              ).trim();
+              const date = parseDateOnly(
+                normalized.date ?? normalized.review_date,
+              );
+              if (!date) throw new Error("UPLOAD_VALIDATED_ROW_DATE_INVALID");
+              const ratingValue = Number(normalized.rating);
+              const rating =
+                Number.isInteger(ratingValue) &&
+                ratingValue >= 1 &&
+                ratingValue <= 5
+                  ? ratingValue
+                  : null;
+              let sentiment: string | null = null;
+              let sentimentResult: Awaited<
+                ReturnType<typeof analyzeSentimentInternally>
+              > | null = null;
+              const aspect = reviewText ? extractAspect(reviewText) : null;
+              if (datasetType === "REVIEW") {
+                if (!reviewText || rating === null)
+                  throw new Error("UPLOAD_VALIDATED_REVIEW_INVALID");
+                recordSentimentAnalysisAttempt(sentimentAnalysisAttempts);
+                sentimentResult = await analyzeSentimentInternally({
+                  serviceUrl: AI_URL,
+                  secret: INTERNAL_API_SECRET,
+                  text: reviewText,
+                  timeoutMs: 3000,
+                });
+                recordSentimentAnalysisOutcome(
+                  sentimentAnalysisAttempts,
+                  sentimentResult,
+                );
+                sentiment = sentimentForReviewPersistence(sentimentResult);
+              } else {
+                const quantity = normalized.sales ?? normalized.quantity;
+                if (!isValidSalesQuantity(quantity))
+                  throw new Error("UPLOAD_VALIDATED_SALES_INVALID");
+              }
+              return {
+                row,
+                productName,
+                externalProductKey: readExternalProductKey(normalized),
+                category: normalized.category
+                  ? String(normalized.category).trim()
+                  : null,
+                date,
+                reviewText,
+                rating,
+                aspect,
+                sentiment,
+                sentimentResult,
+              };
+            }),
+          );
+          prepared.push(...chunkPrepared);
+        }
+
+        let reviewCreatedCount = 0;
+        let reviewMatchedCount = 0;
+        await runUploadTestHook(
+          "before-batch-commit-ownership-check",
+          uploadId,
+          planned.batchNumber,
+          {
+            batchId: batchRecord.id,
+            uploadRunId: uploadRun.id,
+            ownerUserId: user.id,
+            workerToken,
+            uploadId,
+            batchNumber: planned.batchNumber,
           },
         );
-        if (!response.ok) {
-          console.warn(
-            `⚠️ Gagal update keyword untuk ${productName} (${response.status})`,
-          );
-        } else {
-          console.log(`✅ Keyword summary updated: ${productName}`);
+        await commitClaimedUploadBatch(
+          prisma,
+          {
+            batchId: batchRecord.id,
+            uploadRunId: uploadRun.id,
+            uploadId,
+            batchNumber: planned.batchNumber,
+            ownerUserId: user.id,
+            workerToken,
+            acceptedCount: prepared.length,
+            rejectedCount: 0,
+            reviewCreatedCount,
+            reviewMatchedCount,
+          },
+          async (tx: Prisma.TransactionClient) => {
+            const batchProductCache = new Map<string, string>();
+            for (let index = 0; index < prepared.length; index++) {
+              const item = prepared[index];
+              const productKey =
+                item.externalProductKey === null
+                  ? `record:${planned.records[index].sourceRecordNumber}`
+                  : `external:${item.externalProductKey}`;
+              let resolvedProductId = batchProductCache.get(productKey);
+              if (!resolvedProductId && item.externalProductKey !== null) {
+                const existingProduct = await tx.product.findFirst({
+                  where: {
+                    datasetId: dataset.id,
+                    userId: user.id,
+                    externalProductKey: item.externalProductKey,
+                  },
+                  select: { id: true },
+                });
+                resolvedProductId = existingProduct?.id;
+              }
+              if (!resolvedProductId) {
+                const createdProduct = await tx.product.create({
+                  data: {
+                    userId: user.id,
+                    datasetId: dataset.id,
+                    externalProductKey: item.externalProductKey,
+                    name: item.productName,
+                    category: item.category,
+                  },
+                  select: { id: true },
+                });
+                resolvedProductId = createdProduct.id;
+              }
+              batchProductCache.set(productKey, resolvedProductId);
+              productCache.set(productKey, {
+                id: resolvedProductId,
+                name: item.productName,
+              });
+
+              if (datasetType === "SALES") {
+                const normalized = normalize(item.row);
+                const quantity = Number(
+                  normalized.sales ?? normalized.quantity,
+                );
+                await tx.sales.upsert({
+                  where: {
+                    productId_date: {
+                      productId: resolvedProductId,
+                      date: item.date,
+                    },
+                  },
+                  update: { quantity },
+                  create: {
+                    productId: resolvedProductId,
+                    date: item.date,
+                    quantity,
+                  },
+                });
+                salesProductIds.add(resolvedProductId);
+              } else {
+                const inserted = await tx.$queryRaw<Array<{ id: string }>>`
+                INSERT INTO "Review" ("id", "productId", "reviewText", "rating", "sentiment", "reviewDate", "aspect")
+                VALUES (${randomUUID()}, ${resolvedProductId}, ${item.reviewText}, ${item.rating!}, ${item.sentiment}, ${item.date}, ${item.aspect})
+                ON CONFLICT ("productId", "reviewText", "reviewDate") DO NOTHING
+                RETURNING "id"
+              `;
+                if (inserted.length === 1) reviewCreatedCount++;
+                else reviewMatchedCount++;
+              }
+            }
+            return {
+              acceptedCount: prepared.length,
+              rejectedCount: 0,
+              reviewCreatedCount,
+              reviewMatchedCount,
+            };
+          },
+        );
+        for (const item of prepared)
+          if (item.sentimentResult) {
+            recordSentimentAnalysisOutcome(
+              sentimentAnalysisSummary,
+              item.sentimentResult,
+            );
+          }
+        requestReviewPersistenceCounts.created += reviewCreatedCount;
+        requestReviewPersistenceCounts.matched += reviewMatchedCount;
+        success += prepared.length;
+      } catch (error: unknown) {
+        if (process.env.MF02_HTTP_E2E_DIAGNOSTICS === "1") {
+          const meta =
+            error &&
+            typeof error === "object" &&
+            "meta" in error &&
+            error.meta &&
+            typeof error.meta === "object"
+              ? error.meta
+              : null;
+
+          console.error("MF02 batch diagnostic", {
+            name: error instanceof Error ? error.name : typeof error,
+            code: prismaErrorCode(error) ?? null,
+            metaCode:
+              meta && "code" in meta && typeof meta.code === "string"
+                ? meta.code
+                : null,
+            metaMessage:
+              meta && "message" in meta && typeof meta.message === "string"
+                ? meta.message
+                : null,
+            message:
+              error instanceof Error ? error.message.slice(0, 120) : null,
+          });
         }
-      } catch (err) {
-        console.error(`❌ Error update keyword ${productName}:`, err);
+
+        const category = safeUploadErrorCategory(error);
+
+        await markUploadBatchFailed(prisma, {
+          batchId: batchRecord.id,
+          uploadRunId: uploadRun.id,
+          ownerUserId: user.id,
+          workerToken,
+          errorCategory: category,
+        }).catch(() => undefined);
+
+        batchFailure = {
+          batchNumber: planned.batchNumber,
+          category,
+        };
+
+        break;
       }
     }
+
+    const refreshedRun = await prisma.datasetUploadRun.findFirst({
+      where: { id: uploadRun.id, ownerUserId: user.id },
+      include: { batches: { orderBy: { batchNumber: "asc" } } },
+    });
+    if (!refreshedRun) throw new Error("UPLOAD_RUN_NOT_FOUND");
+    const batchSummary = summarizeUploadBatches(refreshedRun.batches);
+    const totalsMatch = uploadTotalsReconcile(
+      refreshedRun,
+      refreshedRun.batches,
+    );
+    if (!totalsMatch) {
+      const recovery = classifyUploadRecovery(refreshedRun);
+      const safeRecovery =
+        recovery.status === "UNKNOWN"
+          ? {
+              status: "UNKNOWN",
+              retryAllowed: false,
+              action: "OPERATOR_REVIEW_REQUIRED",
+            }
+          : {
+              ...recovery,
+              action: recovery.retryAllowed
+                ? "RETRY_SAME_UPLOAD"
+                : "WAIT_FOR_ACTIVE_WORKER",
+            };
+      return NextResponse.json(
+        {
+          message: batchFailure
+            ? "Batch belum selesai dan dapat dilanjutkan setelah status diperiksa."
+            : "Upload masih menunggu batch yang belum selesai.",
+          dataset: { id: dataset.id, type: dataset.type, status: "PROCESSING" },
+          recovery: safeRecovery,
+          batches: batchSummary,
+          failedBatch: batchFailure
+            ? {
+                batchNumber: batchFailure.batchNumber,
+                category: batchFailure.category,
+              }
+            : undefined,
+          statusUrl: `/api/datasets/${encodeURIComponent(dataset.id)}`,
+        },
+        { status: 202 },
+      );
+    }
+
+    let finalizedDataset:
+      | {
+          id: string;
+          type: string;
+          status: string;
+          rowsAccepted: number;
+          rowsRejected: number;
+        }
+      | undefined;
+    let finalizedByThisRequest = false;
+    await prisma.$transaction(async (tx) => {
+      const lockedRun = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "DatasetUploadRun" WHERE "id" = ${uploadRun.id} AND "ownerUserId" = ${user.id} FOR UPDATE
+      `;
+      if (lockedRun.length !== 1) throw new Error("UPLOAD_RUN_NOT_FOUND");
+      const latest = await tx.datasetUploadRun.findFirst({
+        where: { id: uploadRun.id, ownerUserId: user.id },
+        include: { batches: { orderBy: { batchNumber: "asc" } } },
+      });
+      if (!latest || !uploadTotalsReconcile(latest, latest.batches))
+        throw new Error("UPLOAD_BATCH_TOTALS_UNCONFIRMED");
+      if (latest.status === "COMPLETED") {
+        finalizedDataset =
+          (await tx.dataset.findFirst({
+            where: { id: dataset.id, ownerUserId: user.id },
+            select: {
+              id: true,
+              type: true,
+              status: true,
+              rowsAccepted: true,
+              rowsRejected: true,
+            },
+          })) ?? undefined;
+        return;
+      }
+      const accepted = latest.batches.reduce(
+        (total, batch) => total + batch.acceptedCount,
+        0,
+      );
+      const rejected =
+        latest.preRejectedCount +
+        latest.batches.reduce((total, batch) => total + batch.rejectedCount, 0);
+      const finalization = buildUploadFinalization({
+        accepted,
+        total: accepted + rejected,
+      });
+      finalizedDataset = await tx.dataset.update({
+        where: { id_ownerUserId: { id: dataset.id, ownerUserId: user.id } },
+        data: { ...finalization },
+      });
+      await tx.datasetUploadRun.update({
+        where: { id_ownerUserId: { id: latest.id, ownerUserId: user.id } },
+        data: { status: "COMPLETED", completedAt: new Date() },
+      });
+      finalizedByThisRequest = true;
+    });
+    if (!finalizedDataset) throw new Error("UPLOAD_FINALIZATION_UNCONFIRMED");
+    await runUploadTestHook("after-finalization-commit-503", uploadId);
+    success = finalizedDataset.rowsAccepted;
+    skipped = finalizedDataset.rowsRejected;
+    totalUploadRows = success + skipped;
+
+    const productsForPipeline = await prisma.product.findMany({
+      where: { datasetId: dataset.id, userId: user.id },
+      select: { id: true, name: true, externalProductKey: true },
+    });
+    for (const product of productsForPipeline) {
+      productCache.set(
+        product.externalProductKey
+          ? `external:${product.externalProductKey}`
+          : `product:${product.id}`,
+        { id: product.id, name: product.name },
+      );
+    }
+    if (datasetType === "SALES") {
+      const persistedSales = await prisma.sales.findMany({
+        where: { product: { datasetId: dataset.id, userId: user.id } },
+        select: { productId: true },
+        distinct: ["productId"],
+      });
+      persistedSales.forEach((sale) => salesProductIds.add(sale.productId));
+    }
+    const finalReviewCounts = await prisma.datasetUploadBatch.aggregate({
+      where: {
+        uploadRunId: uploadRun.id,
+        ownerUserId: user.id,
+        status: "COMPLETED",
+      },
+      _sum: { reviewCreatedCount: true, reviewMatchedCount: true },
+    });
+    reviewPersistenceCounts.created =
+      finalReviewCounts._sum.reviewCreatedCount ?? 0;
+    reviewPersistenceCounts.matched =
+      finalReviewCounts._sum.reviewMatchedCount ?? 0;
+    reviewPersistenceCounts.failed = 0;
+    const persistedRunBatches = await prisma.datasetUploadBatch.findMany({
+      where: { uploadRunId: uploadRun.id, ownerUserId: user.id },
+      select: { status: true, acceptedCount: true, rejectedCount: true },
+    });
+    const persistedSummary = summarizeUploadBatches(persistedRunBatches);
+    if (
+      persistedSummary.accepted +
+        persistedSummary.rejected +
+        preRejectedCount !==
+      totalUploadRows
+    ) {
+      throw new Error("UPLOAD_FINAL_TOTALS_MISMATCH");
+    }
+
+    // ── Keyword summaries only belong to REVIEW datasets. ──
+    const keywordResults: Array<{
+      productId: string;
+      status: "success" | "error";
+      category?: string;
+    }> = [];
+    if (claimedAnyBatch && finalizedByThisRequest && datasetType === "REVIEW")
+      for (const { id: productId } of productCache.values()) {
+        const request = await requestInternalService({
+          serviceUrl: AI_URL,
+          secret: INTERNAL_API_SECRET,
+          path: `/update-keyword-summary/${encodeURIComponent(productId)}`,
+          timeoutMs: 15000,
+        });
+        const category = !request.ok
+          ? request.category
+          : request.response.ok
+            ? undefined
+            : safeUpstreamCategory(request.response.status);
+        keywordResults.push({
+          productId,
+          status: category ? "error" : "success",
+          ...(category ? { category } : {}),
+        });
+      }
 
     // ── TRIGGER FORECASTING V2 + INSIGHT ───────────────────────────────────
     // Satu pipeline resmi: V2 Daily -> V2 Weekly -> Insight dari hasil V2 Daily.
     // Tidak memanggil endpoint legacy /predict-demand atau GET /generate-insight.
-    const products = Array.from(productCache.entries()).filter(
-      ([, productId]) => salesProductIds.has(productId),
+    const products = (
+      claimedAnyBatch && finalizedByThisRequest
+        ? Array.from(productCache.values())
+        : []
+    ).filter(
+      ({ id: productId }) =>
+        datasetType === "SALES" && salesProductIds.has(productId),
     );
 
     let forecastSuccess = 0;
@@ -359,95 +1076,83 @@ export async function POST(req: NextRequest) {
       daily: "success" | "error";
       weekly: "success" | "error";
       insight: "success" | "error" | "skipped";
+      dailyFailure?: string;
+      weeklyFailure?: string;
+      insightFailure?: string;
     }> = [];
 
-    if (!INTERNAL_API_SECRET) {
-      console.error("INTERNAL_API_SECRET belum dikonfigurasi; pipeline AI dilewati.");
-    } else {
-      // Proses per produk secara berurutan untuk menghindari lonjakan komputasi Prophet.
-      for (const [productName, productId] of products) {
-        const result: {
-          productId: string;
-          productName: string;
-          daily: "success" | "error";
-          weekly: "success" | "error";
-          insight: "success" | "error" | "skipped";
-        } = {
-          productId,
-          productName,
-          daily: "error",
-          weekly: "error",
-          insight: "skipped",
-        };
+    // Proses per produk secara berurutan untuk menghindari lonjakan komputasi Prophet.
+    for (const { name: productName, id: productId } of products) {
+      const result: {
+        productId: string;
+        productName: string;
+        daily: "success" | "error";
+        weekly: "success" | "error";
+        insight: "success" | "error" | "skipped";
+        dailyFailure?: string;
+        weeklyFailure?: string;
+        insightFailure?: string;
+      } = {
+        productId,
+        productName,
+        daily: "error",
+        weekly: "error",
+        insight: "skipped",
+      };
 
-        for (const frequency of ["D", "W"] as const) {
-          try {
-            const forecastRes = await fetch(
-              `${AI_URL}/forecast/v2/${encodeURIComponent(productId)}?frequency=${frequency}`,
-              {
-                method: "POST",
-                headers: { "x-internal-api-secret": INTERNAL_API_SECRET },
-                cache: "no-store",
-              },
-            );
-
-            if (!forecastRes.ok) {
-              const detail = await forecastRes.text();
-              console.warn(
-                `Forecasting V2 ${frequency} gagal untuk ${productName} (${forecastRes.status}): ${detail}`,
-              );
-              result[frequency === "D" ? "daily" : "weekly"] = "error";
-              continue;
-            }
-
-            result[frequency === "D" ? "daily" : "weekly"] = "success";
-            console.log(`✅ Forecasting V2 ${frequency}: ${productName}`);
-          } catch (error) {
-            console.error(`❌ Forecasting V2 ${frequency} error untuk ${productName}:`, error);
-          }
+      for (const frequency of ["D", "W"] as const) {
+        const request = await requestInternalService({
+          serviceUrl: AI_URL,
+          secret: INTERNAL_API_SECRET,
+          path: `/forecast/v2/${encodeURIComponent(productId)}?frequency=${frequency}`,
+          timeoutMs: 120000,
+        });
+        const category = !request.ok
+          ? request.category
+          : request.response.ok
+            ? undefined
+            : safeUpstreamCategory(request.response.status);
+        if (category) {
+          if (frequency === "D") result.dailyFailure = category;
+          else result.weeklyFailure = category;
+          continue;
         }
-
-        if (result.daily === "success") {
-          forecastSuccess++;
-          try {
-            const insightRes = await fetch(
-              `${AI_URL}/generate-insight/${encodeURIComponent(productId)}`,
-              {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  "x-internal-api-secret": INTERNAL_API_SECRET,
-                },
-                body: JSON.stringify({ frequency: "D" }),
-                cache: "no-store",
-              },
-            );
-
-            if (insightRes.ok) {
-              result.insight = "success";
-              insightSuccess++;
-              console.log(`✅ Insight dari Forecasting V2 selesai: ${productName}`);
-            } else {
-              result.insight = "error";
-              console.warn(
-                `⚠️ Insight gagal untuk ${productName} (${insightRes.status}): ${await insightRes.text()}`,
-              );
-            }
-          } catch (error) {
-            result.insight = "error";
-            console.error(`❌ Insight error untuk ${productName}:`, error);
-          }
-        }
-
-        if (
-          result.daily === "success" &&
-          result.weekly === "success" &&
-          result.insight === "success"
-        ) {
-          pipelineSuccess++;
-        }
-        pipelineResults.push(result);
+        result[frequency === "D" ? "daily" : "weekly"] = "success";
       }
+
+      if (result.daily === "success") {
+        forecastSuccess++;
+        const request = await requestInternalService({
+          serviceUrl: AI_URL,
+          secret: INTERNAL_API_SECRET,
+          path: `/generate-insight/${encodeURIComponent(productId)}`,
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ frequency: "D" }),
+          timeoutMs: 120000,
+        });
+        const category = !request.ok
+          ? request.category
+          : request.response.ok
+            ? undefined
+            : safeUpstreamCategory(request.response.status);
+        if (category) {
+          result.insight = "error";
+          result.insightFailure = category;
+        } else {
+          result.insight = "success";
+          insightSuccess++;
+        }
+      }
+
+      if (
+        result.daily === "success" &&
+        result.weekly === "success" &&
+        result.insight === "success"
+      ) {
+        pipelineSuccess++;
+      }
+      pipelineResults.push(result);
     }
 
     console.log(
@@ -455,31 +1160,120 @@ export async function POST(req: NextRequest) {
     );
 
     // ── KIRIM NOTIFIKASI KE USER ──────────────────────────────────────────
-    await prisma.notification.create({
-      data: {
-        userId: session.user.id,
-        title: "📊 Dataset Berhasil Diupload",
-        message: `Dataset '${file.name}' telah diproses. ${success} data baru berhasil ditambahkan.`,
-        type: "success",
-      },
+    const notificationCreated = await runOptionalUploadAction(async () => {
+      await prisma.notification.create({
+        data: {
+          userId: session.user.id,
+          title: "📊 Dataset Berhasil Diupload",
+          message:
+            datasetType === "REVIEW"
+              ? formatReviewUploadNotification(
+                  file.name,
+                  reviewPersistenceCounts,
+                  Math.max(0, skipped - reviewPersistenceCounts.failed),
+                )
+              : `Dataset '${file.name}' telah diproses. ${success} baris berhasil diproses; ${skipped} baris dilewati.`,
+          type: "success",
+        },
+      });
     });
+    if (!notificationCreated) {
+      // Notification delivery is ancillary; it must not turn a persisted upload into an ambiguous failure.
+      console.warn("Dataset upload notification was not created", {
+        datasetId: dataset.id,
+      });
+    }
 
+    const sentimentAttemptCount = sentimentAnalysisAttempts.total;
     return NextResponse.json({
       message: "Proses upload data selesai dengan sukses",
+      dataset: {
+        id: finalizedDataset.id,
+        type: finalizedDataset.type,
+        status: finalizedDataset.status,
+      },
+      validation: { duplicateSalesRows },
       success,
       skipped,
-      aiPipeline: {
-        total: products.length,
-        forecastDailySuccess: forecastSuccess,
-        insightSuccess,
-        completeSuccess: pipelineSuccess,
-        results: pipelineResults,
+      sentimentAnalysis: sentimentAnalysisSummary,
+      sentimentAnalysisAttempts: {
+        ...sentimentAnalysisAttempts,
       },
+      sentimentAnalysisPersistence: {
+        ...buildSentimentAnalysisPersistence(
+          requestReviewPersistenceCounts,
+          sentimentAttemptCount,
+        ),
+      },
+      reviewPersistence: {
+        ...reviewPersistenceCounts,
+        duplicateSkipped: reviewPersistenceCounts.matched,
+      },
+      ...summarizeUploadAiPipeline(
+        finalizedDataset.status,
+        keywordResults,
+        pipelineResults,
+      ),
     });
-  } catch (globalError: any) {
-    console.error("❌ CRITICAL ERROR:", globalError);
+  } catch (globalError: unknown) {
+    if (process.env.MF02_HTTP_E2E_DIAGNOSTICS === "1") {
+      console.error("MF02 upload diagnostic", {
+        name:
+          globalError instanceof Error ? globalError.name : typeof globalError,
+        code: prismaErrorCode(globalError) ?? null,
+        isError: globalError instanceof Error,
+        validation:
+          globalError instanceof Error &&
+          globalError.name === "PrismaClientValidationError"
+            ? {
+                operation:
+                  globalError.message
+                    .match(
+                      /Invalid `(?:tx|prisma)\.(\w+)\.(\w+)\(\)` invocation/,
+                    )
+                    ?.slice(1, 3)
+                    .join(".") ?? null,
+                issue:
+                  globalError.message.match(
+                    /Unknown argument [`']([^`']+)[`']/,
+                  )?.[1] ??
+                  globalError.message.match(
+                    /Argument [`']([^`']+)[`'] is missing/,
+                  )?.[1] ??
+                  globalError.message.match(
+                    /Invalid value for argument [`']([^`']+)[`']/,
+                  )?.[1] ??
+                  null,
+              }
+            : null,
+      });
+    }
+    const category = safeUploadErrorCategory(globalError);
+    console.error("Dataset upload status requires verification", {
+      datasetId: createdDatasetId,
+      category,
+    });
+    if (createdDatasetId)
+      return NextResponse.json(
+        {
+          error:
+            "Status upload belum dapat dipastikan. Periksa status Dataset sebelum mencoba lagi.",
+          dataset: {
+            id: createdDatasetId,
+            type: createdDatasetType,
+            status: "UNKNOWN",
+          },
+          recovery: {
+            status: "UNKNOWN",
+            retryAllowed: false,
+            action: "CHECK_STATUS_ENDPOINT",
+          },
+          statusUrl: `/api/datasets/${encodeURIComponent(createdDatasetId)}`,
+        },
+        { status: 503 },
+      );
     return NextResponse.json(
-      { error: "Internal Server Error", details: globalError.message },
+      { error: "Upload tidak dapat dimulai. Periksa file dan coba lagi." },
       { status: 500 },
     );
   }

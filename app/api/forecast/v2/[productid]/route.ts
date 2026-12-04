@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/app/api/auth/[...nextauth]/route";
 import { prisma } from "@/lib/prisma";
+import { requestInternalService } from "@/lib/internal-api-client.mjs";
 
-const AI_SERVICE_URL = process.env.AI_SERVICE_URL || process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
+const AI_SERVICE_URL = process.env.AI_SERVICE_URL;
 
 export async function POST(request: NextRequest, context: { params: Promise<{ productId: string }> }) {
   const session = await getServerSession(authOptions);
@@ -16,7 +17,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ pr
   }
 
   const product = await prisma.product.findFirst({
-    where: { id: productId, userId: session.user.id },
+    where: { id: productId, userId: session.user.id, dataset: { type: "SALES" } },
     select: { id: true },
   });
   if (!product) return NextResponse.json({ error: "Produk tidak ditemukan" }, { status: 404 });
@@ -27,20 +28,32 @@ export async function POST(request: NextRequest, context: { params: Promise<{ pr
   }
 
   try {
-    const response = await fetch(`${AI_SERVICE_URL}/forecast/v2/${encodeURIComponent(productId)}?frequency=${frequency}`, {
-      method: "POST",
-      headers: { "x-internal-api-secret": internalSecret },
-      cache: "no-store",
+    const requestResult = await requestInternalService({
+      serviceUrl: AI_SERVICE_URL,
+      secret: internalSecret,
+      path: `/forecast/v2/${encodeURIComponent(productId)}?frequency=${frequency}`,
+      timeoutMs: 120000,
     });
+    if (!requestResult.ok) {
+      console.error("Forecasting V2 request failed", { category: requestResult.category });
+      return NextResponse.json({ error: "AI service tidak tersedia", category: requestResult.category }, {
+        status: requestResult.category === "timeout" ? 504 : 503,
+      });
+    }
+    const response = requestResult.response;
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
-      return NextResponse.json({ error: payload?.detail || payload?.error || "Forecasting V2 gagal", detail: payload }, {
+      console.error("Forecasting V2 rejected request", { status: response.status });
+      return NextResponse.json({ error: "Forecasting V2 gagal", category: response.status === 401 || response.status === 403 ? "authentication_rejected" : "upstream_http_error" }, {
         status: response.status === 422 ? 422 : 502,
       });
     }
+    if (payload === null) {
+      return NextResponse.json({ error: "AI service mengembalikan respons tidak valid" }, { status: 502 });
+    }
     return NextResponse.json(payload);
-  } catch (error) {
-    console.error("Forecasting V2 service unavailable:", error);
+  } catch {
+    console.error("Forecasting V2 client failed", { category: "unexpected" });
     return NextResponse.json({ error: "AI service tidak dapat dijangkau" }, { status: 503 });
   }
 }

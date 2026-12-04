@@ -99,7 +99,8 @@ def aggregate_weekly_history(
     """
     Mengubah histori harian menjadi mingguan.
 
-    Menggunakan W-MON agar konsisten dengan service lama.
+    Periode mengikuti ISO week (Senin sampai Minggu) dan ds selalu
+    menunjukkan awal periode, yaitu hari Senin. Minggu tanpa data diisi nol.
     """
 
     if not {"ds", "y"}.issubset(daily_history.columns):
@@ -118,10 +119,15 @@ def aggregate_weekly_history(
     if data.empty:
         return pd.DataFrame(columns=["ds", "y"])
 
+    data["ds"] = data["ds"].dt.normalize()
+    daily = data.groupby("ds")["y"].sum().sort_index()
+    first_week = daily.index.min() - pd.Timedelta(days=daily.index.min().weekday())
+    last_week = daily.index.max() - pd.Timedelta(days=daily.index.max().weekday())
+    week_starts = pd.date_range(first_week, last_week, freq="7D")
+    week_start_for_day = daily.index - pd.to_timedelta(daily.index.weekday, unit="D")
     weekly = (
-        data.set_index("ds")["y"]
-        .resample("W-MON")
-        .sum()
+        daily.groupby(week_start_for_day).sum()
+        .reindex(week_starts, fill_value=0)
         .rename_axis("ds")
         .reset_index()
     )
@@ -153,8 +159,11 @@ def build_forecast_dates(
         start_date = last_date + timedelta(days=1)
         freq = "D"
     else:
+        if last_date.weekday() != 0:
+            raise ValueError("Tanggal histori weekly harus hari Senin.")
+        # Weekly prediction dates label the start (Monday) of each ISO week.
         start_date = last_date + timedelta(weeks=1)
-        freq = "W-MON"
+        freq = "7D"
 
     dates = pd.date_range(
         start=start_date,
@@ -256,7 +265,7 @@ def save_predictions(
         text("""
             DELETE FROM "Prediction"
             WHERE "productId" = :product_id
-              AND "freq" = :frequency
+              AND "freq" = CAST(:frequency AS "ForecastFrequency")
         """),
         {
             "product_id": product_id,
@@ -287,7 +296,7 @@ def save_predictions(
                 :pred_lower,
                 NOW(),
                 :model_version,
-                :frequency
+                CAST(:frequency AS "ForecastFrequency")
             )
         """),
         records,

@@ -12,12 +12,77 @@ enum UserRole {
   DEMO @map("demo")
 }
 
+enum DatasetType {
+  REVIEW
+  SALES
+  LEGACY_UNCLASSIFIED
+}
+enum DatasetStatus {
+  STAGING
+  READY
+  PROCESSING
+  PROCESSED
+  PARTIAL
+  FAILED
+  LEGACY
+}
+
+enum DatasetUploadRunStatus {
+  PROCESSING
+  COMPLETED
+}
+
+enum DatasetUploadBatchStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum ProductMappingStatus {
+  PENDING
+  VALIDATED
+  REJECTED
+  REVOKED
+}
+
+enum InsightScope {
+  REVIEW_ONLY
+  SALES_ONLY
+  MAPPED_COMBINED
+  LEGACY_UNVERIFIED
+}
+
+enum MappingActorType {
+  USER
+  SYSTEM
+}
+
+enum ForecastFrequency {
+  D
+  W
+}
+
+enum DatasetProcessingStageType {
+  SENTIMENT
+  KEYWORD_SUMMARY
+  FORECAST
+  INSIGHT
+}
+
+enum DatasetProcessingStageStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
 model User {
   id            String    @id @default(uuid())
   email         String    @unique
   name          String?
   password      String?   // Boleh null karena akan diisi jika login via email/password
-  role          String    @default("USER")
+  role          UserRole  @default(USER)
   avatar        String?
   isDemo        Boolean   @default(false)
   expiresAt     DateTime?
@@ -27,6 +92,13 @@ model User {
 
   // Relasi NextAuth
   product       Product[]
+  datasets      Dataset[]                    @relation("DatasetOwner")
+  ownedMappings ProductMapping[]             @relation("MappingOwner")
+  createdMappings ProductMapping[]            @relation("MappingCreator")
+  validatedMappings ProductMapping[]          @relation("MappingValidator")
+  mappingEvents ProductMappingStatusEvent[]   @relation("MappingEventActor")
+  legacyProductMigrations LegacyProductMigration[]
+  processingStages DatasetProcessingStage[]   @relation("StageOwner")
   notification  Notification[]
   accounts      Account[]
   sessions      Session[]
@@ -70,18 +142,225 @@ model VerificationToken {
 model Product {
   id        String   @id @default(uuid())
   userId    String
+  datasetId String
+  externalProductKey String?
   name      String
   category  String?
   createdAt DateTime @default(now())
 
   user           User             @relation(fields: [userId], references: [id])
+  dataset        Dataset          @relation(fields: [datasetId, userId], references: [id, ownerUserId], onDelete: Restrict, map: "Product_dataset_owner_fkey")
   reviews        Review[]
   sales          Sales[]
   predictions    Prediction[]
   insights       Insight[]
   KeywordSummary KeywordSummary[]
+  processingStages DatasetProcessingStage[] @relation("StageSubjectProduct")
 
   forecastModelSelections ForecastModelSelection[]
+  reviewMappings ProductMapping[] @relation("ReviewMappedProduct")
+  salesMappings ProductMapping[] @relation("SalesMappedProduct")
+  reviewInsightSnapshots Insight[] @relation("InsightReviewProductSnapshot")
+  salesInsightSnapshots Insight[] @relation("InsightSalesProductSnapshot")
+  legacySourceMigrations LegacyProductMigration[] @relation("LegacySourceProduct")
+  legacyTargetMigrations LegacyProductMigration[] @relation("LegacyTargetProduct")
+
+  @@unique([id, userId], map: "Product_id_user_key")
+  @@unique([id, datasetId, userId], map: "Product_id_dataset_user_key")
+  @@index([datasetId])
+}
+
+model Dataset {
+  id             String        @id @default(uuid())
+  ownerUserId    String
+  type           DatasetType
+  source         String
+  sourceSystem   String?
+  displayName    String?
+  checksum       String?
+  status         DatasetStatus @default(STAGING)
+  schemaVersion  String?
+  rowsAccepted   Int           @default(0)
+  rowsRejected   Int           @default(0)
+  sourceMetadata Json?
+  migrationKey   String?       @unique
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  owner          User @relation("DatasetOwner", fields: [ownerUserId], references: [id], onDelete: Restrict, map: "Dataset_owner_fkey")
+  products       Product[]
+  reviewMappings ProductMapping[] @relation("ReviewDataset")
+  salesMappings  ProductMapping[] @relation("SalesDataset")
+  legacyProducts LegacyProductMigration[]
+  uploadRun      DatasetUploadRun?
+
+  @@unique([id, ownerUserId], map: "Dataset_id_owner_key")
+  @@index([ownerUserId, type, status], map: "Dataset_owner_type_status_idx")
+}
+
+model DatasetUploadRun {
+  id                   String                 @id @default(uuid())
+  uploadAttemptId      String                 @unique
+  datasetId            String
+  ownerUserId          String
+  checksum             String
+  datasetType          DatasetType
+  expectedBatchCount   Int
+  expectedRecordCount  Int
+  preRejectedCount     Int
+  status               DatasetUploadRunStatus @default(PROCESSING)
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @updatedAt
+  completedAt          DateTime?
+
+  dataset Dataset @relation(fields: [datasetId, ownerUserId], references: [id, ownerUserId], onDelete: Restrict)
+  batches DatasetUploadBatch[]
+  processingStages DatasetProcessingStage[] @relation("StageUploadRun")
+
+  @@unique([id, ownerUserId])
+  @@unique([id, datasetId, ownerUserId], map: "DatasetUploadRun_id_dataset_owner_key")
+  @@unique([datasetId, ownerUserId])
+  @@index([ownerUserId, status])
+}
+
+model DatasetUploadBatch {
+  id                       String                   @id @default(uuid())
+  uploadRunId              String
+  ownerUserId              String
+  batchNumber              Int
+  sourceRecordStart        Int
+  sourceRecordEndExclusive Int
+  recordCount              Int
+  status                   DatasetUploadBatchStatus @default(PENDING)
+  attemptCount             Int                      @default(0)
+  workerToken              String?
+  leaseExpiresAt           DateTime?
+  heartbeatAt              DateTime?
+  startedAt                DateTime?
+  completedAt              DateTime?
+  acceptedCount            Int                      @default(0)
+  rejectedCount            Int                      @default(0)
+  reviewCreatedCount       Int                      @default(0)
+  reviewMatchedCount       Int                      @default(0)
+  errorCategory            String?                  @db.VarChar(100)
+  createdAt                DateTime                 @default(now())
+  updatedAt                DateTime                 @updatedAt
+
+  uploadRun DatasetUploadRun @relation(fields: [uploadRunId, ownerUserId], references: [id, ownerUserId], onDelete: Cascade)
+
+  @@unique([uploadRunId, batchNumber])
+  @@index([status, leaseExpiresAt])
+  @@index([ownerUserId, uploadRunId, status])
+}
+
+model DatasetProcessingStage {
+  id                   String                        @id @default(uuid())
+  taskKey              String                        @unique(map: "DatasetProcessingStage_taskKey_key")
+  stageType            DatasetProcessingStageType
+  status               DatasetProcessingStageStatus  @default(PENDING)
+  ownerUserId          String
+  triggerDatasetId     String
+  uploadRunId          String
+  subjectDatasetId     String
+  subjectProductId     String
+  subjectReviewId      String?
+  productMappingId     String?
+  frequency            ForecastFrequency?
+  scope                InsightScope?
+  mappingVersion       Int?
+  inputFingerprint     String
+  processorVersion     String
+  attemptCount         Int                           @default(0)
+  maxAttempts          Int                           @default(3)
+  workerToken          String?
+  leaseExpiresAt       DateTime?
+  heartbeatAt          DateTime?
+  startedAt            DateTime?
+  completedAt          DateTime?
+  errorCategory        String?                       @db.VarChar(100)
+  outputRef            String?
+  createdAt            DateTime                      @default(now())
+  updatedAt            DateTime                      @updatedAt
+
+  owner          User              @relation("StageOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  uploadRun      DatasetUploadRun @relation("StageUploadRun", fields: [uploadRunId, triggerDatasetId, ownerUserId], references: [id, datasetId, ownerUserId], onDelete: Restrict)
+  subjectProduct Product          @relation("StageSubjectProduct", fields: [subjectProductId, subjectDatasetId, ownerUserId], references: [id, datasetId, userId], onDelete: Restrict)
+  subjectReview  Review?          @relation("StageSubjectReview", fields: [subjectReviewId], references: [id], onDelete: Restrict)
+  productMapping ProductMapping?  @relation("StageProductMapping", fields: [productMappingId, ownerUserId], references: [id, ownerUserId], onDelete: Restrict)
+
+  @@index([ownerUserId, status, createdAt], map: "DatasetProcessingStage_owner_status_created_idx")
+  @@index([status, leaseExpiresAt], map: "DatasetProcessingStage_status_lease_idx")
+  @@index([uploadRunId, stageType, status], map: "DatasetProcessingStage_run_type_status_idx")
+  @@index([subjectProductId, stageType, frequency], map: "DatasetProcessingStage_product_type_frequency_idx")
+  @@index([productMappingId, stageType, frequency], map: "DatasetProcessingStage_mapping_type_frequency_idx")
+}
+
+model ProductMapping {
+  id                    String @id @default(uuid())
+  ownerUserId           String
+  reviewDatasetId       String
+  salesDatasetId        String
+  reviewProductId       String
+  salesProductId        String
+  status                ProductMappingStatus @default(PENDING)
+  version               Int @default(1)
+  createdByUserId       String
+  lastValidatedByUserId String?
+  lastValidatedAt       DateTime?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  owner         User @relation("MappingOwner", fields: [ownerUserId], references: [id], onDelete: Restrict, map: "ProductMapping_owner_fkey")
+  creator       User @relation("MappingCreator", fields: [createdByUserId], references: [id], onDelete: Restrict, map: "ProductMapping_creator_fkey")
+  lastValidator User? @relation("MappingValidator", fields: [lastValidatedByUserId], references: [id], onDelete: Restrict, map: "ProductMapping_validator_fkey")
+  reviewDataset Dataset @relation("ReviewDataset", fields: [reviewDatasetId, ownerUserId], references: [id, ownerUserId], onDelete: Restrict, map: "ProductMapping_review_dataset_fkey")
+  salesDataset  Dataset @relation("SalesDataset", fields: [salesDatasetId, ownerUserId], references: [id, ownerUserId], onDelete: Restrict, map: "ProductMapping_sales_dataset_fkey")
+  reviewProduct Product @relation("ReviewMappedProduct", fields: [reviewProductId, reviewDatasetId, ownerUserId], references: [id, datasetId, userId], onDelete: Restrict, map: "ProductMapping_review_product_fkey")
+  salesProduct  Product @relation("SalesMappedProduct", fields: [salesProductId, salesDatasetId, ownerUserId], references: [id, datasetId, userId], onDelete: Restrict, map: "ProductMapping_sales_product_fkey")
+  statusEvents ProductMappingStatusEvent[]
+  insights Insight[]
+  processingStages DatasetProcessingStage[] @relation("StageProductMapping")
+
+  @@unique([id, ownerUserId], map: "ProductMapping_id_owner_key")
+  @@index([ownerUserId, status], map: "ProductMapping_owner_status_idx")
+  @@index([reviewDatasetId, salesDatasetId, status], map: "ProductMapping_dataset_pair_status_idx")
+}
+
+model ProductMappingStatusEvent {
+  id String @id @default(uuid())
+  productMappingId String
+  ownerUserId String
+  actorUserId String?
+  actorType MappingActorType
+  fromStatus ProductMappingStatus?
+  toStatus ProductMappingStatus
+  reason String
+  mappingVersion Int
+  createdAt DateTime @default(now())
+
+  productMapping ProductMapping @relation(fields: [productMappingId, ownerUserId], references: [id, ownerUserId], onDelete: Restrict, map: "MappingEvent_mapping_fkey")
+  actor User? @relation("MappingEventActor", fields: [actorUserId], references: [id], onDelete: Restrict, map: "MappingEvent_actor_fkey")
+
+  @@unique([productMappingId, mappingVersion], map: "MappingEvent_version_key")
+  @@index([ownerUserId, productMappingId, createdAt], map: "MappingEvent_owner_mapping_created_idx")
+}
+
+model LegacyProductMigration {
+  id String @id @default(uuid())
+  sourceProductId String
+  ownerUserId String
+  role DatasetType
+  datasetId String
+  targetProductId String
+  completedAt DateTime @default(now())
+
+  owner User @relation(fields: [ownerUserId], references: [id], onDelete: Restrict, map: "LegacyProductMigration_owner_fkey")
+  dataset Dataset @relation(fields: [datasetId, ownerUserId], references: [id, ownerUserId], onDelete: Restrict, map: "LegacyProductMigration_dataset_fkey")
+  sourceProduct Product @relation("LegacySourceProduct", fields: [sourceProductId, ownerUserId], references: [id, userId], onDelete: Restrict, map: "LegacyProductMigration_source_fkey")
+  targetProduct Product @relation("LegacyTargetProduct", fields: [targetProductId, datasetId, ownerUserId], references: [id, datasetId, userId], onDelete: Restrict, map: "LegacyProductMigration_target_fkey")
+
+  @@unique([sourceProductId, role], map: "LegacyProductMigration_source_role_key")
+  @@index([datasetId, ownerUserId], map: "LegacyProductMigration_dataset_owner_idx")
 }
 
 model Review {
@@ -96,6 +375,7 @@ model Review {
   createdAt DateTime @default(now())
 
   product Product @relation(fields: [productId], references: [id])
+  processingStages DatasetProcessingStage[] @relation("StageSubjectReview")
   
   @@unique([productId, reviewText, reviewDate])
 }
@@ -123,12 +403,12 @@ model Prediction {
   upperBound Int?
   lowerBound Int?
 
-  freq      String   @default("D")
+  freq      ForecastFrequency @default(D)
   createdAt DateTime @default(now())
 
   product Product @relation(fields: [productId], references: [id])
 
-  @@index([productId, freq, predictionDate])
+  @@unique([productId, freq, predictionDate], map: "Prediction_product_freq_date_key")
 }
 
 
@@ -161,10 +441,25 @@ model ForecastModelSelection {
   @@index([productId, frequency, evaluatedAt])
 }
 
- model Insight {
+model Insight {
   id         String  @id @default(uuid())
+  generationKey String?
   productId  String
   product    Product @relation(fields: [productId], references: [id])
+
+  scope InsightScope @default(SALES_ONLY)
+  productMappingId String?
+  mappingVersion Int?
+  mappingValidatedAt DateTime?
+  mappingReviewProductId String?
+  mappingSalesProductId String?
+  isActive Boolean @default(true)
+  isStale Boolean @default(false)
+  staleAt DateTime?
+  staleReason String?
+  productMapping ProductMapping? @relation(fields: [productMappingId], references: [id], onDelete: Restrict, map: "Insight_mapping_fkey")
+  reviewProductSnapshot Product? @relation("InsightReviewProductSnapshot", fields: [mappingReviewProductId], references: [id], onDelete: Restrict, map: "Insight_review_snapshot_fkey")
+  salesProductSnapshot Product? @relation("InsightSalesProductSnapshot", fields: [mappingSalesProductId], references: [id], onDelete: Restrict, map: "Insight_sales_snapshot_fkey")
 
   summary            String
   executiveSummary   String?   // ← tambah
@@ -172,6 +467,8 @@ model ForecastModelSelection {
   recommendations    Json
 
   sentimentScore   Float
+  /// True/false records generation-time availability; NULL means a legacy row is unknown.
+  sentimentAvailable Boolean?
   dominantIssue    String
   demandTrend      String
   demandGrowthPct  Float
@@ -193,6 +490,8 @@ model ForecastModelSelection {
   updatedAt DateTime @updatedAt
 
   @@index([productId])
+  @@index([productId, isActive, createdAt], map: "Insight_product_active_created_idx")
+  @@index([productMappingId, mappingVersion], map: "Insight_mapping_version_idx")
 }
 
 model AiLog {

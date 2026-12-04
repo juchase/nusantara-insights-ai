@@ -13,13 +13,17 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import { formatReviewUploadNotification } from "@/lib/review-upload-persistence.mjs";
 
 export default function UploadPage() {
   const [file, setFile] = useState<File | null>(null);
+  const [datasetType, setDatasetType] = useState<"REVIEW" | "SALES">("REVIEW");
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
   const [dragging, setDragging] = useState(false);
+  const [uploadStatusMessage, setUploadStatusMessage] = useState("");
+  const [completedAttemptKey, setCompletedAttemptKey] = useState("");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
@@ -27,11 +31,10 @@ export default function UploadPage() {
   const validateFile = (selectedFile: File) => {
     const isCorrect =
       selectedFile.type === "text/csv" ||
-      selectedFile.name.toLowerCase().endsWith(".csv") ||
-      selectedFile.name.toLowerCase().endsWith(".xlsx");
+      selectedFile.name.toLowerCase().endsWith(".csv");
 
     if (!isCorrect) {
-      return "Format berkas tidak valid. Harap gunakan ekstensi .csv atau .xlsx";
+      return "Format berkas tidak valid. Harap gunakan ekstensi .csv";
     }
 
     const maxSize = 5 * 1024 * 1024; // 5MB
@@ -45,6 +48,8 @@ export default function UploadPage() {
   const handleFileChange = (targetFile: File) => {
     setErrorMessage("");
     setSuccessMessage("");
+    setUploadStatusMessage("");
+    setCompletedAttemptKey("");
 
     const error = validateFile(targetFile);
     if (error) {
@@ -59,22 +64,147 @@ export default function UploadPage() {
   const handleUpload = async () => {
     if (!file) return;
 
+    const attemptKey = `${datasetType}:${file.name}:${file.size}:${file.lastModified}`;
+    const storageKey = `mf02-upload-attempt:${attemptKey}`;
+
     setLoading(true);
     setErrorMessage("");
     setSuccessMessage("");
+    setUploadStatusMessage("");
 
     try {
+      let uploadId: string | null = null;
+      try { uploadId = sessionStorage.getItem(storageKey); } catch {
+        throw new Error("Penyimpanan sesi browser tidak tersedia; upload dihentikan agar retry tetap dapat diverifikasi");
+      }
+      if (!uploadId) {
+        uploadId = crypto.randomUUID();
+        try {
+          sessionStorage.setItem(storageKey, uploadId);
+          if (sessionStorage.getItem(storageKey) !== uploadId) throw new Error("Session storage verification failed");
+        } catch {
+          throw new Error("Penyimpanan sesi browser tidak tersedia; upload dihentikan agar retry tetap dapat diverifikasi");
+        }
+      }
+
+      // A response can be lost after persistence. Verify the owner-scoped
+      // Dataset status before resending this same upload attempt.
+      const statusResponse = await fetch(`/api/datasets/${encodeURIComponent(uploadId)}`, { cache: "no-store" });
+      if (statusResponse.ok) {
+        const statusResult = await statusResponse.json();
+        const existingDataset = statusResult?.dataset;
+        const batchProgress = statusResult?.recovery?.batches;
+        const batchProgressMessage = batchProgress
+          ? ` Batch: ${batchProgress.completed}/${batchProgress.total} selesai, ${batchProgress.pending} tertunda, ${batchProgress.processing} aktif, ${batchProgress.failed} gagal.`
+          : "";
+        if (existingDataset?.status === "PROCESSING") {
+          const recovery = statusResult?.recovery;
+          if (recovery?.status === "RESUMABLE" && recovery?.retryAllowed === true) {
+            setUploadStatusMessage(`Dataset ${existingDataset.id} dapat dilanjutkan.${batchProgressMessage} Sistem memakai ID upload yang sama dan melewati batch yang sudah selesai.`);
+          } else {
+            setUploadStatusMessage(`Dataset ${existingDataset.id} masih diproses oleh worker aktif.${batchProgressMessage} Tunggu sebelum mencoba lagi.`);
+            return;
+          }
+        }
+          if (existingDataset?.status === "UNKNOWN") {
+            const observed = statusResult?.recovery?.observed;
+            const observedSummary = observed
+              ? ` Teramati ${observed.products} Product, ${observed.reviews} Review, dan ${observed.sales} Sales.`
+              : "";
+            setUploadStatusMessage(`Hasil upload belum dapat dipastikan dan memerlukan pemeriksaan operator. Jangan kirim ulang.${observedSummary}`);
+            return;
+          }
+        if (["PROCESSED", "PARTIAL", "FAILED"].includes(existingDataset?.status)) {
+          const summary = `Hasil upload sebelumnya: ${existingDataset.status}. Diterima ${existingDataset.rowsAccepted}; ditolak/dilewati ${existingDataset.rowsRejected}. Dataset ID: ${existingDataset.id}.`;
+          if (existingDataset.status === "FAILED") setErrorMessage(summary);
+          else setSuccessMessage(summary);
+          setCompletedAttemptKey(attemptKey);
+          setFile(null);
+          return;
+        }
+        throw new Error("Status Dataset tidak dikenali; upload tidak dikirim ulang.");
+      }
+      if (statusResponse.status !== 404) {
+        throw new Error("Status percobaan upload belum dapat diperiksa. Periksa status sebelum mengunggah ulang.");
+      }
+
       const formData = new FormData();
       formData.append("file", file);
+      formData.append("datasetType", datasetType);
+      formData.append("uploadId", uploadId);
 
       const res = await fetch("/api/upload-dataset", {
         method: "POST",
         body: formData,
       });
 
-      if (!res.ok) throw new Error("Upload failed");
+      const result = await res.json();
+      if (!res.ok) {
+        if (res.status === 409) setCompletedAttemptKey(attemptKey);
+        const duplicateRows = result?.validation?.duplicateSalesRows;
+        const duplicateDetail = Array.isArray(duplicateRows) && duplicateRows.length
+          ? ` Baris CSV yang terduplikasi: ${duplicateRows.join(", ")}.`
+          : "";
+        throw new Error(`${result?.error || "Upload gagal"}${duplicateDetail}`);
+      }
+      if (result?.dataset?.status === "UNKNOWN") {
+        setUploadStatusMessage(`Hasil upload belum dapat dipastikan dan memerlukan pemeriksaan operator. Jangan kirim ulang. Dataset ID: ${result.dataset.id}.`);
+        return;
+      }
+      if (result?.dataset?.status === "PROCESSING") {
+        const resumable = result?.recovery?.status === "RESUMABLE" && result?.recovery?.retryAllowed === true;
+        const batchProgress = result?.batches;
+        const batchProgressMessage = batchProgress
+          ? ` ${batchProgress.completed}/${batchProgress.total} batch selesai; ${batchProgress.pending} tertunda, ${batchProgress.processing} aktif, ${batchProgress.failed} gagal.`
+          : "";
+        setUploadStatusMessage(resumable
+          ? `Sebagian batch belum selesai.${batchProgressMessage} Kirim ulang file yang sama untuk melanjutkan batch tertunda; batch selesai akan dilewati. Dataset ID: ${result.dataset.id}.`
+          : `Status upload belum final dan masih diproses.${batchProgressMessage} Periksa status sebelum mencoba lagi. Dataset ID: ${result.dataset.id}.`);
+        return;
+      }
+      if (result?.dataset?.status === "FAILED") {
+        setErrorMessage(`${result.message || "Upload gagal diproses"}. Dataset ID: ${result.dataset.id}.`);
+        setCompletedAttemptKey(attemptKey);
+        setFile(null);
+        return;
+      }
+      const reviewPersistence = result?.reviewPersistence;
+      if (datasetType === "REVIEW" && reviewPersistence) {
+        const skippedWithoutPersistenceFailure = Math.max(
+          0,
+          Number(result.skipped ?? 0) - Number(reviewPersistence.failed ?? 0),
+        );
+        const reviewSummary = formatReviewUploadNotification(
+          file.name,
+          {
+            created: Number(reviewPersistence.created ?? 0),
+            matched: Number(reviewPersistence.matched ?? 0),
+            failed: Number(reviewPersistence.failed ?? 0),
+          },
+          skippedWithoutPersistenceFailure,
+        );
+        setSuccessMessage(`${result?.dataset?.status === "PARTIAL" ? "Dataset disimpan sebagian. " : ""}${reviewSummary} Dataset ID: ${result?.dataset?.id || "tidak tersedia"}.`);
+      } else {
+        setSuccessMessage(`${result?.dataset?.status === "PARTIAL" ? "Dataset disimpan sebagian" : "Data dataset berhasil disimpan 🎉"} Dataset ID: ${result?.dataset?.id || "tidak tersedia"}.`);
+      }
+      const keywordPipeline = result?.keywordPipeline;
+      const aiPipeline = result?.aiPipeline;
+      const productResults = Array.isArray(aiPipeline?.results) ? aiPipeline.results : [];
+      const dailySuccess = productResults.filter((item: { daily?: string }) => item.daily === "success").length;
+      const weeklySuccess = productResults.filter((item: { weekly?: string }) => item.weekly === "success").length;
+      const insightSuccess = productResults.filter((item: { insight?: string }) => item.insight === "success").length;
+      const keywordMessage = keywordPipeline
+        ? `Keyword ${keywordPipeline.success}/${keywordPipeline.total} berhasil`
+        : "Keyword tidak dilaporkan";
+      const aiMessage = aiPipeline
+        ? `Forecast harian ${dailySuccess}/${aiPipeline.total}, mingguan ${weeklySuccess}/${aiPipeline.total}, Insight ${insightSuccess}/${aiPipeline.total}`
+        : "Forecast dan Insight tidak dilaporkan";
+      setUploadStatusMessage(`Status Dataset ${result?.dataset?.status ?? "tidak diketahui"} hanya menunjukkan hasil penyimpanan dataset. ${keywordMessage}; ${aiMessage}.`);
+      if (Array.isArray(result?.validation?.duplicateSalesRows) && result.validation.duplicateSalesRows.length) {
+        setSuccessMessage((current) => `${current} Baris Sales duplikat yang dilewati: ${result.validation.duplicateSalesRows.join(", ")}.`);
+      }
+      setCompletedAttemptKey(attemptKey);
 
-      setSuccessMessage("Dataset berhasil diunggah dan dianalisis 🎉");
       setFile(null);
 
       // ── KIRIM EVENT KE TOPBAR ──────────────────────────────────────────────
@@ -85,13 +215,24 @@ export default function UploadPage() {
         router.push("/dashboard");
         router.refresh();
       }, 1000);
-    } catch {
-      setErrorMessage(
-        "Gagal memproses berkas dataset. Silakan periksa struktur data Anda ❌",
-      );
+    } catch (cause) {
+      setErrorMessage(cause instanceof Error
+        ? `${cause.message}. Periksa status percobaan sebelum mengirim ulang.`
+        : "Gagal memproses berkas dataset. Periksa status percobaan sebelum mengirim ulang.");
     } finally {
       setLoading(false);
     }
+  };
+
+  const startNewUploadAttempt = () => {
+    if (!completedAttemptKey) return;
+    try { sessionStorage.removeItem(`mf02-upload-attempt:${completedAttemptKey}`); } catch { /* no persisted browser state */ }
+    setCompletedAttemptKey("");
+    setErrorMessage("");
+    setSuccessMessage("");
+    setUploadStatusMessage(file
+      ? "ID percobaan direset. Klik tombol upload untuk membuat Dataset baru secara sengaja."
+      : "Pilih file lagi untuk membuat Dataset baru secara sengaja.");
   };
 
   return (
@@ -113,10 +254,23 @@ export default function UploadPage() {
             Unggah Berkas Dataset
           </h1>
           <p className="mt-1.5 text-xs text-muted leading-relaxed">
-            Sistem intelijen bisnis kami akan memproses data ulasan transaksi
-            lokal secara instan lewat algoritma analitik internal sandbox.
+            Dataset akan divalidasi dan disimpan sesuai jenisnya. Hasil keyword,
+            forecasting, dan Insight ditampilkan terpisah dari status penyimpanan.
           </p>
         </div>
+
+        <label className="mb-4 block text-left text-xs font-semibold text-muted">
+          Jenis dataset
+          <select
+            value={datasetType}
+            onChange={(event) => setDatasetType(event.target.value as "REVIEW" | "SALES")}
+            className="mt-2 block h-10 w-full rounded-xl border border-border bg-card px-3 text-sm text-foreground"
+          >
+            <option value="REVIEW">Ulasan pelanggan</option>
+            <option value="SALES">Penjualan historis</option>
+          </select>
+          <span className="mt-1 block font-normal">Unggah satu jenis data per dataset. Hubungan review dan sales dibuat terpisah melalui pemetaan tervalidasi.</span>
+        </label>
 
         {/* Area Kotak Dropzone Interaktif */}
         <div
@@ -144,7 +298,7 @@ export default function UploadPage() {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".csv,.xlsx"
+            accept=".csv"
             className="hidden"
             onChange={(e) => {
               const selectedFile = e.target.files?.[0];
@@ -171,7 +325,7 @@ export default function UploadPage() {
             <p className="text-xs text-muted font-medium">
               {file
                 ? `Ukuran kapasitas dokumen: ${(file.size / 1024).toFixed(1)} KB`
-                : "Mendukung format ekstensi .CSV atau .XLSX (Maksimal 5MB)"}
+                : "Mendukung berkas .CSV (Maksimal 5MB)"}
             </p>
           </div>
         </div>
@@ -190,6 +344,16 @@ export default function UploadPage() {
               <CheckCircle2 size={15} className="mt-0.5 shrink-0" />
               <span>{successMessage}</span>
             </div>
+          )}
+          {uploadStatusMessage && (
+            <div role="status" className="mt-2 rounded-xl border border-primary/20 bg-primary/10 px-4 py-3 text-xs font-semibold text-foreground animate-fadeIn">
+              {uploadStatusMessage}
+            </div>
+          )}
+          {completedAttemptKey && (
+            <button type="button" onClick={startNewUploadAttempt} className="mt-2 text-xs font-semibold text-primary underline underline-offset-2">
+              Unggah sebagai Dataset baru secara sengaja
+            </button>
           )}
         </div>
 
@@ -216,9 +380,11 @@ export default function UploadPage() {
               Format Dataset yang Didukung
             </h4>
             <p className="mt-1 text-xs text-muted leading-relaxed font-medium">
-              Sistem dapat memproses data dari satu file CSV (gabungan) atau dua
-              file terpisah. Pastikan header kolom Anda sesuai dengan contoh di
-              bawah ini (nama kolom bersifat case-insensitive).
+              Setiap dataset memuat ulasan atau penjualan. Sistem tidak
+              menghubungkan produk berdasarkan nama. Header kolom tidak peka
+              huruf besar/kecil. Gunakan external_product_key atau sku untuk
+              mengelompokkan baris dalam satu dataset; tanpa kunci, setiap baris
+              menjadi Product terpisah dan nama hanya menjadi label.
             </p>
           </div>
 
@@ -244,11 +410,11 @@ export default function UploadPage() {
                 </p>
                 <p className="text-[10px] text-muted flex items-center gap-1.5">
                   <span className="text-secondary">•</span> rating: Nilai 1-5
-                  (opsional)
+                  (wajib)
                 </p>
                 <p className="text-[10px] text-muted flex items-center gap-1.5">
                   <span className="text-secondary">•</span> review_date: Tanggal
-                  ulasan (opsional)
+                  ulasan (wajib)
                 </p>
               </div>
             </div>
@@ -278,7 +444,7 @@ export default function UploadPage() {
                 </p>
                 <p className="text-[10px] text-muted flex items-center gap-1.5">
                   <span className="text-secondary">•</span> date: Tanggal
-                  transaksi (opsional)
+                  transaksi (wajib)
                 </p>
                 <p className="text-[10px] text-muted flex items-center gap-1.5">
                   <span className="text-secondary">•</span> unit_price: Harga
@@ -291,9 +457,9 @@ export default function UploadPage() {
           <div className="mt-4 glass-card border border-border p-3.5">
             <p className="text-[10px] text-muted flex items-center gap-2">
               <Info size={13} className="text-tertiary shrink-0" />
-              Anda dapat menggabungkan semua kolom di atas dalam satu file .CSV.
-              Sistem akan otomatis memisahkan data ulasan dan penjualan
-              berdasarkan nama header kolom.
+              Unggah ulasan dan penjualan sebagai dua dataset terpisah. Jika
+              keduanya perlu dianalisis bersama, buat ProductMapping dan
+              validasi hubungan produknya secara eksplisit.
             </p>
           </div>
         </div>

@@ -3,7 +3,8 @@ from __future__ import annotations
 from sqlalchemy import text
 
 from app.services.forecasting_v2.confidence import calculate_forecast_confidence
-from app.services.forecasting_v2.model_registry import get_daily_model, get_weekly_model
+from app.services.forecasting_v2.prediction_repository import aggregate_weekly_history, get_daily_sales_history
+from app.services.forecasting_v2.selection_policy import datetime_to_iso, is_current_selection_version
 
 
 def load_saved_forecast_context(db, product_id: str, frequency: str) -> dict:
@@ -15,7 +16,8 @@ def load_saved_forecast_context(db, product_id: str, frequency: str) -> dict:
         text("""
             SELECT "predictionDate", "predictedSales", "modelVersion"
             FROM "Prediction"
-            WHERE "productId" = :product_id AND "freq" = :frequency
+            WHERE "productId" = :product_id
+              AND "freq" = CAST(:frequency AS "ForecastFrequency")
             ORDER BY "predictionDate" ASC
         """),
         {"product_id": product_id, "frequency": frequency},
@@ -26,24 +28,30 @@ def load_saved_forecast_context(db, product_id: str, frequency: str) -> dict:
             f"Prediksi Forecasting V2 {frequency} belum tersedia untuk produk ini."
         )
 
-    model_version = str(predictions[-1]["modelVersion"] or "")
+    if frequency == "W" and any(
+        row["predictionDate"] is None or row["predictionDate"].weekday() != 0
+        for row in predictions
+    ):
+        raise LookupError(
+            "Saved forecast W memiliki predictionDate yang bukan label Senin ISO week."
+        )
+
+    model_versions = {row["modelVersion"] for row in predictions}
+    if len(model_versions) != 1:
+        raise LookupError(
+            f"Saved forecast {frequency} berisi modelVersion yang tidak konsisten."
+        )
+
+    model_version = str(next(iter(model_versions)) or "")
     prefix = f"forecasting_v2:{frequency}:"
     model_used = model_version[len(prefix):] if model_version.startswith(prefix) else "unavailable"
-
-    static_selection = None
-    try:
-        static_selection = (
-            get_daily_model(product_id) if frequency == "D"
-            else get_weekly_model(product_id)
-        )
-    except (FileNotFoundError, ValueError):
-        static_selection = None
 
     saved_selection = db.execute(
         text("""
             SELECT "selectedModel", "selectionReason", "validationMae",
                    "validationRmse", "validationWape", "nPredictions",
-                   "evaluationStatus"
+                   "evaluationStatus", "evaluationVersion", "evaluatedAt",
+                   "updatedAt", strategy
             FROM "ForecastModelSelection"
             WHERE "productId" = :product_id AND frequency = :frequency
             LIMIT 1
@@ -51,28 +59,38 @@ def load_saved_forecast_context(db, product_id: str, frequency: str) -> dict:
         {"product_id": product_id, "frequency": frequency},
     ).mappings().first()
 
-    if static_selection is not None:
-        selected_model = static_selection.model_name
-        validation_mae = static_selection.validation_mae
-        validation_rmse = static_selection.validation_rmse
-        validation_wape = static_selection.validation_wape
-        n_predictions = static_selection.n_predictions
-        evaluation_status = "success"
-    elif saved_selection is not None:
+    selection_current = bool(saved_selection) and is_current_selection_version(
+        frequency,
+        str(saved_selection["strategy"]),
+        str(saved_selection["evaluationVersion"]),
+    )
+    if selection_current:
         selected_model = str(saved_selection["selectedModel"])
         validation_mae = saved_selection["validationMae"]
         validation_rmse = saved_selection["validationRmse"]
         validation_wape = saved_selection["validationWape"]
         n_predictions = int(saved_selection["nPredictions"] or 0)
         evaluation_status = str(saved_selection["evaluationStatus"] or "unavailable")
+        selection_strategy = str(saved_selection["strategy"])
+        evaluation_version = str(saved_selection["evaluationVersion"])
+        evaluated_at = saved_selection["evaluatedAt"] if selection_strategy == "adaptive_selection" else None
+        decision_recorded_at = saved_selection["updatedAt"]
     else:
         selected_model = None
         validation_mae = validation_rmse = validation_wape = None
         n_predictions = 0
-        evaluation_status = "unavailable"
+        evaluation_status = "stale" if saved_selection is not None else "unavailable"
+        selection_strategy = str(saved_selection["strategy"]) if saved_selection is not None else "unavailable"
+        evaluation_version = str(saved_selection["evaluationVersion"]) if saved_selection is not None else None
+        evaluated_at = None
+        decision_recorded_at = saved_selection["updatedAt"] if saved_selection is not None else None
 
     # A selected-model score must never be presented as the runtime fallback score.
-    fallback_used = not selected_model or model_used.lower() != str(selected_model).lower()
+    fallback_used = (
+        not selected_model
+        or evaluation_status != "success"
+        or model_used.lower() != str(selected_model).lower()
+    )
     confidence = calculate_forecast_confidence(
         validation_wape=validation_wape,
         n_predictions=n_predictions,
@@ -96,19 +114,11 @@ def load_saved_forecast_context(db, product_id: str, frequency: str) -> dict:
             {"product_id": product_id},
         ).fetchall()
     else:
-        history_rows = db.execute(
-            text("""
-                SELECT DATE_TRUNC('week', "date") AS period, SUM(quantity) AS total
-                FROM "Sales"
-                WHERE "productId" = :product_id
-                GROUP BY DATE_TRUNC('week', "date")
-                ORDER BY period DESC
-                LIMIT 4
-            """),
-            {"product_id": product_id},
-        ).fetchall()
+        weekly_history = aggregate_weekly_history(get_daily_sales_history(db, product_id))
+        history_values = weekly_history["y"].tail(4).astype(float).tolist()
 
-    history_values = [float(row[1] or 0) for row in history_rows]
+    if frequency == "D":
+        history_values = [float(row[1] or 0) for row in history_rows]
     baseline = sum(history_values) / len(history_values) if history_values else 0.0
     if baseline <= 0 and forecast_average <= 0:
         growth = 0.0
@@ -125,11 +135,12 @@ def load_saved_forecast_context(db, product_id: str, frequency: str) -> dict:
         "freq": frequency,
         "model_selected": selected_model or "unavailable",
         "model_used": model_used,
-        "strategy": "static_registry" if static_selection is not None else (
-            "adaptive_selection" if saved_selection is not None else "unavailable"
-        ),
+        "strategy": selection_strategy,
         "fallback_used": fallback_used,
         "evaluation_status": evaluation_status,
+        "evaluation_version": evaluation_version,
+        "evaluated_at": datetime_to_iso(evaluated_at),
+        "decision_recorded_at": datetime_to_iso(decision_recorded_at),
         "validation": {
             "mae": float(validation_mae) if validation_mae is not None else None,
             "rmse": float(validation_rmse) if validation_rmse is not None else None,
@@ -145,7 +156,11 @@ def load_saved_forecast_context(db, product_id: str, frequency: str) -> dict:
             "max": round(max(forecast_values), 2),
         },
         "forecast": [
-            {"date": row["predictionDate"].isoformat(), "predicted_sales": float(row["predictedSales"])}
+            {
+                "date": row["predictionDate"].isoformat(),
+                "predicted_sales": float(row["predictedSales"]),
+                "model_version": row["modelVersion"],
+            }
             for row in predictions
         ],
     }

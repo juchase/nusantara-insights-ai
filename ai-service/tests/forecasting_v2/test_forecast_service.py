@@ -93,7 +93,7 @@ def test_daily_forecast_success(
     assert result["totalInserted"] == 7
 
     mock_generate.assert_called_once()
-    assert mock_generate.call_args.kwargs["frequency"] == "D"
+    assert mock_generate.call_args.args[1] == "D"
 
     mock_save.assert_called_once()
     mock_db.commit.assert_called_once()
@@ -151,7 +151,13 @@ def test_weekly_forecast_success(
     mock_aggregate.assert_called_once()
     mock_generate.assert_called_once()
 
-    assert mock_generate.call_args.kwargs["frequency"] == "W"
+    # The weekly aggregation contract labels every period with its Monday;
+    # the forecast-date builder must receive that canonical label.
+    history_label = mock_dates.call_args.args[0]
+    assert history_label.weekday() == 0
+    assert mock_dates.call_args.args[1] == "W"
+
+    assert mock_generate.call_args.args[1] == "W"
 
     mock_db.commit.assert_called_once()
     mock_db.close.assert_called_once()

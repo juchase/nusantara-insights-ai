@@ -14,21 +14,27 @@ const RISK_STYLE: Record<string, { className: string; label: string }> = {
   medium: { className: "bg-primary/15 text-primary", label: "Sedang" },
   low: { className: "bg-secondary/15 text-secondary", label: "Rendah" },
   unknown: { className: "bg-card text-muted", label: "—" },
+  unavailable: { className: "bg-card text-muted", label: "Belum tersedia" },
 };
 
 export default function RiskOverview({ insight, loading }: Props) {
   if (loading) return <RiskOverviewSkeleton />;
   if (!insight) return null;
 
-  const risk = RISK_STYLE[insight.risk_level ?? "low"];
-  const trend = insight.metrics?.forecast_trend ?? "stable";
+  const healthScoreAvailable = insight.health_score_available === true &&
+    insight.sentiment_available === true && insight.scope === "MAPPED_COMBINED";
+  const riskValue = healthScoreAvailable ? insight.risk_level : "unavailable";
+  const risk = RISK_STYLE[riskValue ?? "unavailable"] ?? RISK_STYLE.unavailable;
+  const trend = insight.metrics?.forecast_trend ?? "unavailable";
   const llmUsed = insight.llm_used;
 
   const rows = [
     {
       label: "Risk Level",
       tooltip:
-        "Tingkat urgensi penanganan produk berdasarkan kalkulasi keparahan komplain dan tren penurunan sentimen.",
+        !healthScoreAvailable
+          ? "Risk belum tersedia karena sentiment tervalidasi belum tersedia."
+          : "Tingkat urgensi berdasarkan sentiment tervalidasi dan tren permintaan.",
       value: (
         <span
           className={`text-xs font-bold px-3 py-1 rounded-full ${risk.className}`}
@@ -60,10 +66,12 @@ export default function RiskOverview({ insight, loading }: Props) {
           <span className="text-xs font-bold text-danger flex items-center gap-1">
             <TrendingDown size={14} /> Menurun
           </span>
-        ) : (
+        ) : trend === "stable" ? (
           <span className="text-xs font-bold text-muted flex items-center gap-1">
             <Minus size={14} /> Stabil
           </span>
+        ) : (
+          <span className="text-xs font-bold text-muted">Belum tersedia</span>
         ),
     },
     {

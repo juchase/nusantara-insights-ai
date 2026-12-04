@@ -20,8 +20,14 @@ export default function InsightCard({
   onProductChange,
   loading,
 }: Props) {
+  const healthScoreAvailable = insight?.health_score_available === true &&
+    insight?.sentiment_available === true &&
+    insight?.scope === "MAPPED_COMBINED" &&
+    insight.health_score != null;
+  const displayedRisk = healthScoreAvailable ? insight?.risk_level : "unavailable";
   // ── Warna status kesehatan ──────────────────────────────
   const healthColor = (label: string) => {
+    if (label === "Belum tersedia") return "bg-card text-muted";
     if (label === "Sangat Baik" || label === "Baik")
       return "bg-secondary/15 text-secondary";
     if (label === "Perlu Perhatian") return "bg-primary/15 text-primary";
@@ -32,12 +38,14 @@ export default function InsightCard({
     if (risk === "high") return "bg-danger/15 text-danger border-danger/30";
     if (risk === "medium")
       return "bg-primary/15 text-primary border-primary/30";
+    if (risk === "unavailable" || risk === "unknown" || !risk) return "bg-card text-muted border-border";
     return "bg-secondary/15 text-secondary border-secondary/30";
   };
 
   const riskLabel = (risk?: string) => {
     if (risk === "high") return "Risiko Tinggi";
     if (risk === "medium") return "Risiko Sedang";
+    if (risk === "unavailable" || risk === "unknown" || !risk) return "Belum tersedia";
     return "Risiko Rendah";
   };
 
@@ -101,23 +109,26 @@ export default function InsightCard({
             </div>
             <div className="absolute left-0 top-full mt-2 w-56 p-2.5 bg-background border border-border rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-20 pointer-events-none">
               <p className="text-[11px] text-muted font-normal leading-relaxed">
-                Status risiko bisnis dihitung dari gabungan sentimen negatif
-                pelanggan dan tren penurunan permintaan saat ini.
+                {!healthScoreAvailable
+                  ? "Risk belum tersedia karena sentiment tervalidasi belum tersedia."
+                  : "Status risiko dihitung dari sentiment tervalidasi dan tren permintaan."}
               </p>
             </div>
           </div>
           <div>
             {insight ? (
               <div
-                className={`w-full py-2 px-4 rounded-lg border ${riskColor(insight.risk_level)} flex items-center justify-between`}
+                className={`w-full py-2 px-4 rounded-lg border ${riskColor(displayedRisk)} flex items-center justify-between`}
               >
                 <span className="text-sm font-semibold">
-                  {riskLabel(insight.risk_level)}
+                  {riskLabel(displayedRisk)}
                 </span>
                 <span className="text-xs opacity-80">
-                  {insight.risk_level === "high"
+                  {displayedRisk === "unavailable"
+                    ? "—"
+                    : displayedRisk === "high"
                     ? "⚠️"
-                    : insight.risk_level === "medium"
+                    : displayedRisk === "medium"
                       ? "⚡"
                       : "✅"}
                 </span>
@@ -192,14 +203,16 @@ export default function InsightCard({
           <div className="flex flex-col gap-1.5">
             <div className="flex justify-between items-baseline">
               <p className="text-2xl font-bold text-foreground leading-none">
-                {insight ? insight.health_score : "—"}
+                  {!healthScoreAvailable
+                    ? "—"
+                    : insight.health_score}
               </p>
               <span className="text-xs text-muted font-medium">
-                {insight ? `/ 100` : ""}
+                {!healthScoreAvailable ? "" : `/ 100`}
               </span>
             </div>
             {/* Progress Bar */}
-            {insight && (
+            {healthScoreAvailable && insight?.health_score != null && (
               <div className="w-full h-2 bg-card/80 rounded-full overflow-hidden">
                 <div
                   className="h-full rounded-full transition-all duration-500"

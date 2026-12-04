@@ -75,20 +75,80 @@ jobs:
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
           sudo apt-get update
+
+          # Prevent package post-install from auto-creating/starting PostgreSQL
+          # 18 on the runner's default 5432 port. The test cluster is created
+          # explicitly below with its isolated port and loopback binding.
+          sudo install -d -m 0755 /etc/postgresql-common
+          cluster_config=/etc/postgresql-common/createcluster.conf
+          if [[ -f "$cluster_config" ]]; then
+            sudo sed -i -E '/^[[:space:]]*#?[[:space:]]*create_main_cluster[[:space:]]*=/d' "$cluster_config"
+          fi
+          printf 'create_main_cluster = false\n' | sudo tee -a "$cluster_config" >/dev/null
           sudo apt-get install -y postgresql-18 postgresql-client-18
 
       - name: Configure loopback-only PostgreSQL 18 on port 5433
         shell: bash
         run: |
           set -euo pipefail
-          sudo pg_conftool 18 main set listen_addresses "'127.0.0.1'"
-          sudo pg_conftool 18 main set port 5433
-          if sudo pg_lsclusters --no-header | grep -qE '^18[[:space:]]+main[[:space:]].*[[:space:]]online([[:space:]]|$)'; then
-            sudo pg_ctlcluster 18 main restart
-          else
-            sudo pg_ctlcluster 18 main start
+          diagnose_startup_failure() {
+            echo "::error::PostgreSQL 18 main failed to start on loopback port 5433; collecting sanitized service diagnostics."
+            sudo pg_lsclusters || true
+            sudo systemctl status postgresql@18-main.service --no-pager || true
+            sudo journalctl -u postgresql@18-main.service -n 100 --no-pager || true
+            sudo pg_conftool 18 main show port || true
+            sudo pg_conftool 18 main show listen_addresses || true
+            log_file=/var/log/postgresql/postgresql-18-main.log
+            if [[ -r "$log_file" ]]; then
+              echo "PostgreSQL startup log tail ($log_file):"
+              sudo tail -n 100 "$log_file" || true
+            else
+              echo "PostgreSQL startup log is not readable at the expected Debian cluster path."
+            fi
+          }
+
+          if sudo pg_lsclusters --no-header | grep -qE '^18[[:space:]]+main[[:space:]]'; then
+            echo "::error::Unexpected PostgreSQL 18 main cluster already exists; refusing to reuse runner state."
+            diagnose_startup_failure
+            exit 1
           fi
-          sudo pg_isready --host=127.0.0.1 --port=5433
+
+          if sudo pg_createcluster 18 main --port=5433 --start-conf=manual; then
+            :
+          else
+            cluster_status=$?
+            diagnose_startup_failure
+            exit "$cluster_status"
+          fi
+          if sudo pg_conftool 18 main set listen_addresses "'127.0.0.1'"; then
+            :
+          else
+            config_status=$?
+            diagnose_startup_failure
+            exit "$config_status"
+          fi
+          if sudo pg_conftool 18 main set port 5433; then
+            :
+          else
+            config_status=$?
+            diagnose_startup_failure
+            exit "$config_status"
+          fi
+          if sudo pg_ctlcluster 18 main start; then
+            :
+          else
+            startup_status=$?
+            diagnose_startup_failure
+            exit "$startup_status"
+          fi
+
+          if sudo pg_isready --host=127.0.0.1 --port=5433; then
+            :
+          else
+            readiness_status=$?
+            diagnose_startup_failure
+            exit "$readiness_status"
+          fi
 
       - name: Create disposable database and separated roles
         id: bootstrap
@@ -194,3 +254,109 @@ jobs:
         run: >-
           python -m pytest -q
           tests/forecasting_v2/integration/test_insight_lifecycle_postgres.py
+
+  mf04-migration-postgres:
+    name: MF04 Prediction migration integration (ephemeral PostgreSQL 18)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHON_DOTENV_DISABLED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PostgreSQL 18 from PGDG
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ca-certificates curl gnupg
+          sudo install -d -m 0755 /usr/share/postgresql-common/pgdg
+          curl --fail --silent --show-error https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo gpg --dearmor --yes -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y postgresql-18 postgresql-client-18
+
+      - name: Configure loopback-only PostgreSQL 18 on port 5433
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo pg_conftool 18 main set listen_addresses "'127.0.0.1'"
+          sudo pg_conftool 18 main set port 5433
+          if sudo pg_lsclusters --no-header | grep -qE '^18[[:space:]]+main[[:space:]].*[[:space:]]online([[:space:]]|$)'; then
+            sudo pg_ctlcluster 18 main restart
+          else
+            sudo pg_ctlcluster 18 main start
+          fi
+          sudo pg_isready --host=127.0.0.1 --port=5433
+
+      - name: Create isolated MF04 role and disposable database
+        id: mf04-bootstrap
+        shell: bash
+        run: |
+          set -euo pipefail
+          db_name=nusantarainsight_ai_mf04_pgtest_run1
+          role_name=nusantara_mf04_pgtest
+          test_password="$(openssl rand -hex 32)"
+          echo "::add-mask::$test_password"
+
+          printf "CREATE ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '%s';\n" "$role_name" "$test_password" \
+            | sudo -u postgres psql --no-psqlrc --no-align --tuples-only --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres >/dev/null
+          printf 'role_created=true\n' >> "$GITHUB_OUTPUT"
+
+          printf "CREATE DATABASE %s OWNER postgres;\n" "$db_name" \
+            | sudo -u postgres psql --no-psqlrc --no-align --tuples-only --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres >/dev/null
+          printf 'database_created=true\n' >> "$GITHUB_OUTPUT"
+
+          # The cluster is job-local. Remove inherited PUBLIC CONNECT from
+          # system databases so the dedicated role is confined to its target.
+          sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres \
+            --command='REVOKE CONNECT ON DATABASE postgres FROM PUBLIC; REVOKE CONNECT ON DATABASE template1 FROM PUBLIC'
+          sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres \
+            --command="REVOKE CONNECT, TEMPORARY ON DATABASE ${db_name} FROM PUBLIC"
+          sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres \
+            --command="GRANT CONNECT, CREATE ON DATABASE ${db_name} TO ${role_name}"
+
+          test_url="postgresql://nusantara_mf04_pgtest:${test_password}@127.0.0.1:5433/${db_name}"
+          printf 'MF04_TEST_DATABASE_URL=%s\n' "$test_url" >> "$GITHUB_ENV"
+          unset test_password test_url
+
+      - name: Install minimal MF04 integration-test dependencies
+        run: python -m pip install --disable-pip-version-check pytest sqlalchemy psycopg2-binary
+
+      - name: Run MF04 disposable-target guard tests
+        working-directory: ai-service
+        run: >-
+          python -m pytest -q
+          tests/forecasting_v2/integration/test_mf04_database_target_guard.py
+
+      - name: Run MF04 Prediction migration PostgreSQL tests
+        working-directory: ai-service
+        run: >-
+          python -m pytest -q
+          tests/forecasting_v2/integration/test_prediction_frequency_migration_postgres.py
+
+      - name: Clean up only MF04 disposable database and role
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! sudo pg_isready --host=127.0.0.1 --port=5433 >/dev/null 2>&1; then
+            echo "MF04 PostgreSQL cluster is unavailable; ephemeral runner teardown will discard its resources."
+            exit 0
+          fi
+          if [[ "${{ steps.mf04-bootstrap.outputs.database_created }}" == "true" ]]; then
+            sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres \
+              --command='DROP DATABASE nusantarainsight_ai_mf04_pgtest_run1 WITH (FORCE)'
+          fi
+          if [[ "${{ steps.mf04-bootstrap.outputs.role_created }}" == "true" ]]; then
+            sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres \
+              --command='DROP ROLE nusantara_mf04_pgtest'
+          fi

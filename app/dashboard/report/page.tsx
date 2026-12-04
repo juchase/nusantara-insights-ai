@@ -15,17 +15,44 @@ import {
 import * as XLSX from "xlsx";
 import { safeFetch } from "@/lib/safe-fetch";
 import { mergeForecastData } from "@/lib/mergeForecastData";
+import {
+  buildInsightReadUrl,
+  getInsightContextKey,
+  insightContextLabel,
+  insightResponseMatchesContext,
+  resolveDashboardInsightContext,
+} from "@/lib/dashboard-insight-context.mjs";
+import {
+  reportSentimentAvailabilityLabel,
+  reportSentimentSnapshotLabel,
+} from "@/lib/report-sentiment-view.mjs";
 
 type Product = {
   id: string;
   name: string;
   category: string | null;
-  insights?: {
-    healthScore: number;
-    riskLevel: string;
-    dominantIssue: string;
-  }[];
+  contexts?: ProductInsightContext[];
   _count?: { reviews: number };
+};
+type ProductInsightContext = {
+  frequency?: "D" | "W" | null;
+  freq?: "D" | "W" | null;
+  scope: string;
+  productMappingId?: string | null;
+  provenance?: { reviewDatasetId?: string | null } | null;
+  healthScore: number | null;
+  healthScoreAvailable: boolean;
+  sentimentAvailable: boolean | null;
+  sentimentScore?: number | null;
+  riskLevel: string;
+  dominantIssue: string;
+  updatedAt: string;
+};
+
+type SelectedProductReport = Product & {
+  context: ProductInsightContext & { frequency: "D" | "W"; scope: "SALES_ONLY" | "MAPPED_COMBINED"; productMappingId: string | null };
+  contextLabel: string;
+  insightData: any;
 };
 
 type SalesPoint = {
@@ -41,6 +68,52 @@ type ForecastPoint = {
   actual?: number | null;
   predicted?: number | null;
 };
+
+function sentimentSnapshotLabel(insight: any): string {
+  return reportSentimentSnapshotLabel(insight?.sentiment_available, insight?.sentiment_score);
+}
+
+function healthScoreLabel(insight: any): string {
+  if (!isHealthScoreAvailable(insight)) {
+    return "Tidak tersedia";
+  }
+  return `${insight.health_score} / 100`;
+}
+
+function isHealthScoreAvailable(insight: any): boolean {
+  return insight?.health_score_available === true &&
+    insight?.health_score != null &&
+    insight?.scope === "MAPPED_COMBINED" &&
+    insight?.sentiment_available === true;
+}
+
+function availableRiskLevel(insight: any): string {
+  return isHealthScoreAvailable(insight) ? insight.risk_level ?? "unavailable" : "unavailable";
+}
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[character]!);
+}
+
+function contextMetadata(p: SelectedProductReport) {
+  return {
+    frequency: p.context.frequency,
+    scope: p.context.scope,
+    productMappingId: p.context.productMappingId ?? "",
+    reviewDatasetId: p.context.provenance?.reviewDatasetId ?? "",
+  };
+}
+
+function contextMetadataHtml(p: SelectedProductReport): string {
+  const metadata = contextMetadata(p);
+  return `<p><strong>Konteks:</strong> ${escapeHtml(p.contextLabel)}</p><p style="font-size:12px;color:#64748b;">Frequency: ${metadata.frequency} · Scope: ${metadata.scope} · ProductMapping ID: ${escapeHtml(metadata.productMappingId || "—")} · Review Dataset ID: ${escapeHtml(metadata.reviewDatasetId || "—")}</p>`;
+}
 
 
 
@@ -90,6 +163,8 @@ export default function ReportPage() {
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const [selectedContextKeys, setSelectedContextKeys] = useState<Record<string, string>>({});
 
   useEffect(() => {
     const loadProducts = async () => {
@@ -99,6 +174,15 @@ export default function ReportPage() {
     };
     loadProducts();
   }, []);
+
+  const contextResolutions = useMemo(() => new Map(products.map((product) => [
+    product.id,
+    resolveDashboardInsightContext(
+      product.id,
+      product.contexts ?? [],
+      selectedContextKeys[product.id] ?? "",
+    ),
+  ])), [products, selectedContextKeys]);
 
   const filteredProducts = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -186,17 +270,51 @@ export default function ReportPage() {
   // ── EKSPOR ─────────────────────────────────────────────────────
   const handleExport = async (format: "pdf" | "word" | "excel") => {
     if (selectedIds.size === 0) {
-      alert("Silakan pilih minimal satu produk.");
+      setExportError("Silakan pilih minimal satu produk.");
+      return;
+    }
+
+    const selectedProducts = products.filter((product) => selectedIds.has(product.id));
+    const unresolvedProducts = selectedProducts.filter((product) =>
+      contextResolutions.get(product.id)?.kind !== "selected",
+    );
+    if (unresolvedProducts.length > 0) {
+      setExportError(`Pilih satu konteks Insight aktif untuk: ${unresolvedProducts.map((product) => product.name).join(", ")}.`);
       return;
     }
 
     setExporting(true);
+    setExportError("");
     try {
-      // 1. Ambil data produk + insight
-      const selectedProducts = products.filter((p) => selectedIds.has(p.id));
+      // 1. Ambil Insight hanya untuk konteks yang dipilih per Product.
       const insightPromises = selectedProducts.map(async (p) => {
-        const data = await safeFetch<any>(`/api/insights/${p.id}`, null);
-        return { ...p, insightData: data };
+        const resolution = contextResolutions.get(p.id);
+        if (resolution?.kind !== "selected") throw new Error(`Pilih konteks Insight untuk ${p.name}.`);
+        const context = resolution.context;
+        const response = await fetch(buildInsightReadUrl(p.id, context), { cache: "no-store" });
+        const data = await response.json().catch(() => null);
+        if (response.status === 409 && data?.code === "CONTEXT_REQUIRED") {
+          setProducts((current) => current.map((product) => product.id === p.id
+            ? { ...product, contexts: data.contexts ?? [] }
+            : product));
+          throw new Error(`Konteks Insight untuk ${p.name} berubah. Pilih ulang konteks aktif.`);
+        }
+        if (data?.code === "INVALID_CONTEXT" || data?.code === "INVALID_FREQUENCY") {
+          const refreshedProducts = await safeFetch<Product[]>("/api/products", []);
+          setProducts(refreshedProducts);
+          throw new Error(`Konteks Insight untuk ${p.name} sudah tidak valid atau mapping telah dicabut. Muat ulang dan pilih konteks aktif.`);
+        }
+        if (!response.ok) throw new Error(data?.error || data?.message || `Insight ${p.name} tidak dapat dimuat.`);
+        if (!data) throw new Error(`Insight aktif untuk ${p.name} tidak tersedia.`);
+        if (!insightResponseMatchesContext(data, context)) {
+          throw new Error(`Respons Insight ${p.name} tidak cocok dengan konteks terpilih.`);
+        }
+        return {
+          ...p,
+          context,
+          contextLabel: insightContextLabel(context),
+          insightData: data,
+        } as SelectedProductReport;
       });
       const productReports = await Promise.all(insightPromises);
 
@@ -204,11 +322,11 @@ export default function ReportPage() {
       const forecastPromises = productReports.map(async (p) => {
         try {
           // a. Ambil metrik validasi yang sudah tersimpan; jangan jalankan ulang forecasting.
-          // b. Ambil histori dan prediksi Daily yang sudah tersimpan.
+          // b. Ambil histori dan prediksi pada frequency Insight yang sama.
           const salesData = await safeFetch<{
             sales: SalesPoint[];
             predictions: PredictionPoint[];
-          }>(`/api/predictions/${encodeURIComponent(p.id)}?freq=D`, {
+          }>(`/api/predictions/${encodeURIComponent(p.id)}?freq=${p.context.frequency}`, {
             sales: [],
             predictions: [],
           });
@@ -222,7 +340,7 @@ export default function ReportPage() {
           const forecastValues = salesData.predictions.map((item) => Number(item.predictedSales));
           const growth = calculateGrowth(merged);
           const confidence =
-            p.insightData?.freq === "D" && Number.isFinite(p.insightData?.confidence)
+            p.insightData?.freq === p.context.frequency && Number.isFinite(p.insightData?.confidence)
               ? Number(p.insightData.confidence)
               : null;
           const forecastSummary = forecastValues.length
@@ -243,6 +361,8 @@ export default function ReportPage() {
 
           return {
             productId: p.id,
+            frequency: p.context.frequency,
+            contextLabel: p.contextLabel,
             merged,
             historical,
             forecast,
@@ -256,6 +376,8 @@ export default function ReportPage() {
           // Jangan membuat angka sintetis pada laporan bisnis.
           return {
             productId: p.id,
+            frequency: p.context.frequency,
+            contextLabel: p.contextLabel,
             merged: [],
             historical: [],
             forecast: [],
@@ -288,28 +410,33 @@ export default function ReportPage() {
       // ─── BUILD HTML ────────────────────────────────────────────
       const buildInsightHTML = (p: any) => {
         const insight = p.insightData;
-        const score = insight?.health_score ?? 0;
-        const sentiment = insight?.metrics?.positive_percentage ?? 0;
+        const scoreAvailable = isHealthScoreAvailable(insight);
+        const score = scoreAvailable ? insight.health_score : null;
+        const sentiment = sentimentSnapshotLabel(insight);
         const issue = insight?.dominant_issue ?? "Tidak ada";
-        const risk = insight?.risk_level ?? "low";
+        const risk = availableRiskLevel(insight);
         const riskLabel =
-          risk === "low" ? "Rendah" : risk === "medium" ? "Sedang" : "Tinggi";
+          risk === "unavailable" ? "Belum tersedia" : risk === "low" ? "Rendah" : risk === "medium" ? "Sedang" : "Tinggi";
 
         let analysis = "";
-        if (score >= 70) {
-          analysis = `Produk ini memiliki Health Score yang tinggi (${score}/100) dan sentimen positif ${sentiment}%. Risiko ${riskLabel}. Pertahankan kualitas, ekspansi pasar dianjurkan.`;
+        if (!scoreAvailable) {
+          analysis = `Health Score dan risk belum tersedia karena sentiment tervalidasi belum tersedia. Sentiment positif: ${sentiment}.`;
+        } else if (score >= 70) {
+          analysis = `Produk ini memiliki Health Score yang tinggi (${score}/100) dan sentimen positif ${sentiment}. Risiko ${riskLabel}. Pertahankan kualitas, ekspansi pasar dianjurkan.`;
         } else if (score >= 50) {
-          analysis = `Skor ${score}/100, sentimen ${sentiment}%. Risiko ${riskLabel}. Isu dominan: ${issue}. Perbaikan pada aspek ${issue} dapat meningkatkan skor.`;
+          analysis = `Skor ${score}/100, sentimen ${sentiment}. Risiko ${riskLabel}. Isu dominan: ${issue}. Perbaikan pada aspek ${issue} dapat meningkatkan skor.`;
         } else {
-          analysis = `Skor rendah (${score}/100), sentimen ${sentiment}%. Risiko ${riskLabel}. Isu dominan: ${issue}. Diperlukan intervensi segera pada ${issue} untuk mencegah penurunan lebih lanjut.`;
+          analysis = `Skor rendah (${score}/100), sentimen ${sentiment}. Risiko ${riskLabel}. Isu dominan: ${issue}. Diperlukan intervensi segera pada ${issue} untuk mencegah penurunan lebih lanjut.`;
         }
 
         return `
           <div class="insight-box">
             <h4>${p.name}</h4>
+            ${contextMetadataHtml(p)}
+            <p><strong>Ringkasan:</strong> ${escapeHtml(insight?.executive_summary ?? insight?.summary ?? "Tidak tersedia")}</p>
             <p>${analysis}</p>
             <p style="font-size:13px; color:#64748b;">
-              Rekomendasi: ${score < 50 ? "Segera perbaiki kemasan / kualitas produk." : score < 70 ? "Tingkatkan layanan atau fitur produk." : "Pertahankan dan tingkatkan distribusi."}
+          Rekomendasi: ${!scoreAvailable ? "Health Score dan rekomendasi berbasis sentiment belum tersedia." : score < 50 ? "Segera perbaiki kemasan / kualitas produk." : score < 70 ? "Tingkatkan layanan atau fitur produk." : "Pertahankan dan tingkatkan distribusi."}
             </p>
           </div>
         `;
@@ -362,6 +489,7 @@ export default function ReportPage() {
           .badge-low { background: #dcfce7; color: #166534; }
           .badge-medium { background: #fef9c3; color: #854d0e; }
           .badge-high { background: #fee2e2; color: #991b1b; }
+          .badge-unavailable { background: #f1f5f9; color: #475569; }
           .chart-container { margin: 20px 0; text-align: center; }
           .insight-box { background: #f8fafc; border-left: 4px solid #f59e0b; padding: 12px; margin: 10px 0; }
           .footer { margin-top: 30px; font-size: 12px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 15px; }
@@ -371,26 +499,29 @@ export default function ReportPage() {
         <p style="color: #64748b;">Dicetak pada: ${exportDate} | Total Produk: ${productReports.length}</p>
         <h2>Ringkasan Performa</h2>
         <table>
-          <thead><tr><th>No</th><th>Nama Produk</th><th>Health Score</th><th>Sentimen Positif</th><th>Isu Dominan</th><th>Risiko</th></tr></thead>
+          <thead><tr><th>No</th><th>Nama Produk</th><th>Konteks</th><th>Health Score</th><th>Snapshot Sentiment</th><th>Isu Dominan</th><th>Risiko</th></tr></thead>
           <tbody>
       `;
       productReports.forEach((p, idx) => {
         const insight = p.insightData;
-        const risk = insight?.risk_level || "low";
+        const risk = availableRiskLevel(insight);
         const riskClass =
-          risk === "low"
+          risk === "unavailable"
+            ? "badge-unavailable"
+            : risk === "low"
             ? "badge-low"
             : risk === "medium"
               ? "badge-medium"
-              : "badge-high";
+            : "badge-high";
         const riskLabel =
-          risk === "low" ? "Rendah" : risk === "medium" ? "Sedang" : "Tinggi";
+          risk === "unavailable" ? "Belum tersedia" : risk === "low" ? "Rendah" : risk === "medium" ? "Sedang" : "Tinggi";
         pdfHtml += `
           <tr>
             <td>${idx + 1}</td>
             <td><strong>${p.name}</strong></td>
-            <td>${insight?.health_score ?? "-"} / 100</td>
-            <td>${insight?.metrics?.positive_percentage ?? 0}%</td>
+            <td>${escapeHtml(p.contextLabel)}</td>
+            <td>${healthScoreLabel(insight)}</td>
+            <td>${sentimentSnapshotLabel(insight)}</td>
             <td>${insight?.dominant_issue ?? "-"}</td>
             <td><span class="badge ${riskClass}">${riskLabel}</span></td>
           </tr>
@@ -435,6 +566,7 @@ export default function ReportPage() {
         pdfHtml += `
           <div class="page-break" style="margin-top: 30px;">
             <h3>${p.name}</h3>
+            ${contextMetadataHtml(p)}
             <p><strong>Pertumbuhan (Growth):</strong> ${result?.forecastUnavailable || growth == null ? "Belum tersedia" : `${growth}%`} &nbsp;|&nbsp; <strong>Keyakinan (Confidence):</strong> ${result?.forecastUnavailable || confidence == null ? "Belum tersedia" : `${confidence.toFixed(0)}%`}</p>
             <div class="chart-container">
               <img src="${chartImage}" alt="Grafik ${p.name}" style="max-width:100%; height:auto;" />
@@ -470,6 +602,7 @@ export default function ReportPage() {
           .badge-low { background: #dcfce7; color: #166534; }
           .badge-medium { background: #fef9c3; color: #854d0e; }
           .badge-high { background: #fee2e2; color: #991b1b; }
+          .badge-unavailable { background: #f1f5f9; color: #475569; }
           .insight-box { background: #f8fafc; border-left: 4px solid #f59e0b; padding: 12px; margin: 10px 0; }
           .footer { margin-top: 30px; font-size: 12px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 15px; }
         </style></head><body>
@@ -477,26 +610,29 @@ export default function ReportPage() {
         <p style="color: #64748b;">Dicetak pada: ${exportDate} | Total Produk: ${productReports.length}</p>
         <h2>Ringkasan Performa</h2>
         <table>
-          <thead><tr><th>No</th><th>Nama Produk</th><th>Health Score</th><th>Sentimen Positif</th><th>Isu Dominan</th><th>Risiko</th></tr></thead>
+          <thead><tr><th>No</th><th>Nama Produk</th><th>Konteks</th><th>Health Score</th><th>Snapshot Sentiment</th><th>Isu Dominan</th><th>Risiko</th></tr></thead>
           <tbody>
       `;
       productReports.forEach((p, idx) => {
         const insight = p.insightData;
-        const risk = insight?.risk_level || "low";
+        const risk = availableRiskLevel(insight);
         const riskClass =
-          risk === "low"
+          risk === "unavailable"
+            ? "badge-unavailable"
+            : risk === "low"
             ? "badge-low"
             : risk === "medium"
               ? "badge-medium"
               : "badge-high";
         const riskLabel =
-          risk === "low" ? "Rendah" : risk === "medium" ? "Sedang" : "Tinggi";
+          risk === "unavailable" ? "Belum tersedia" : risk === "low" ? "Rendah" : risk === "medium" ? "Sedang" : "Tinggi";
         wordHtml += `
           <tr>
             <td>${idx + 1}</td>
             <td><strong>${p.name}</strong></td>
-            <td>${insight?.health_score ?? "-"} / 100</td>
-            <td>${insight?.metrics?.positive_percentage ?? 0}%</td>
+            <td>${escapeHtml(p.contextLabel)}</td>
+            <td>${healthScoreLabel(insight)}</td>
+            <td>${sentimentSnapshotLabel(insight)}</td>
             <td>${insight?.dominant_issue ?? "-"}</td>
             <td><span class="badge ${riskClass}">${riskLabel}</span></td>
           </tr>
@@ -514,6 +650,7 @@ export default function ReportPage() {
         wordHtml += `
           <div style="margin-top: 30px;">
             <h3>${p.name}</h3>
+            ${contextMetadataHtml(p)}
             <p><strong>Pertumbuhan (Growth):</strong> ${result?.forecastUnavailable || growth == null ? "Belum tersedia" : `${growth}%`} &nbsp;|&nbsp; <strong>Keyakinan (Confidence):</strong> ${result?.forecastUnavailable || confidence == null ? "Belum tersedia" : `${confidence.toFixed(0)}%`}</p>
             <p><em>Grafik tidak dapat ditampilkan di Word. Silakan lihat versi PDF untuk grafik.</em></p>
             ${buildForecastTable(result)}
@@ -570,6 +707,11 @@ export default function ReportPage() {
           [
             "No",
             "Nama Produk",
+            "Konteks",
+            "Frequency",
+            "Scope",
+            "ProductMapping ID",
+            "Review Dataset ID",
             "Health Score",
             "Sentimen Positif",
             "Isu Dominan",
@@ -578,13 +720,25 @@ export default function ReportPage() {
         ];
         productReports.forEach((p, idx) => {
           const insight = p.insightData;
+          const metadata = contextMetadata(p);
           summaryRows.push([
             idx + 1,
             p.name,
-            insight?.health_score ?? "-",
-            `${insight?.metrics?.positive_percentage ?? 0}%`,
+            p.contextLabel,
+            metadata.frequency,
+            metadata.scope,
+            metadata.productMappingId,
+            metadata.reviewDatasetId,
+            healthScoreLabel(insight),
+            sentimentSnapshotLabel(insight),
             insight?.dominant_issue ?? "-",
-            insight?.risk_level ?? "low",
+            availableRiskLevel(insight) === "low"
+              ? "Rendah"
+              : availableRiskLevel(insight) === "medium"
+                ? "Sedang"
+                : availableRiskLevel(insight) === "high"
+                  ? "Tinggi"
+                  : "Belum tersedia",
           ]);
         });
         const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
@@ -594,6 +748,11 @@ export default function ReportPage() {
         const forecastRows = [
           [
             "Produk",
+            "Konteks",
+            "Frequency",
+            "Scope",
+            "ProductMapping ID",
+            "Review Dataset ID",
             "Periode",
             "Skor Aktual / Prediksi",
             "Growth",
@@ -625,6 +784,11 @@ export default function ReportPage() {
                   : "";
               rows.push([
                 productReports[i].name,
+                result.contextLabel,
+                result.frequency,
+                productReports[i].context.scope,
+                productReports[i].context.productMappingId ?? "",
+                productReports[i].context.provenance?.reviewDatasetId ?? "",
                 `${d.date}${isPred ? " (Prediksi)" : ""}`,
                 val !== null && val !== undefined ? Math.round(val) : "-",
                 growthDisplay,
@@ -653,6 +817,11 @@ export default function ReportPage() {
                   : "";
               rows.push([
                 productReports[i].name,
+                result.contextLabel,
+                result.frequency,
+                productReports[i].context.scope,
+                productReports[i].context.productMappingId ?? "",
+                productReports[i].context.provenance?.reviewDatasetId ?? "",
                 `${month}${isForecast ? " (Prediksi)" : ""}`,
                 value,
                 growthDisplay,
@@ -668,33 +837,53 @@ export default function ReportPage() {
         XLSX.utils.book_append_sheet(wb, wsForecast, "Forecasting");
 
         // Sheet 3: Insight
-        const insightRows = [["Produk", "Insight", "Rekomendasi"]];
+        const insightRows = [[
+          "Produk", "Konteks", "Frequency", "Scope", "ProductMapping ID",
+          "Review Dataset ID", "Snapshot Sentiment", "Executive Summary", "Insight", "Rekomendasi",
+        ]];
         productReports.forEach((p) => {
           const insight = p.insightData;
-          const score = insight?.health_score ?? 0;
-          const sentiment = insight?.metrics?.positive_percentage ?? 0;
+          const metadata = contextMetadata(p);
+          const scoreAvailable = isHealthScoreAvailable(insight);
+          const score = scoreAvailable ? insight.health_score : null;
+          const sentiment = sentimentSnapshotLabel(insight);
           const issue = insight?.dominant_issue ?? "Tidak ada";
-          const risk = insight?.risk_level ?? "low";
+          const risk = availableRiskLevel(insight);
           const riskLabel =
-            risk === "low" ? "Rendah" : risk === "medium" ? "Sedang" : "Tinggi";
+            risk === "unavailable" ? "Belum tersedia" : risk === "low" ? "Rendah" : risk === "medium" ? "Sedang" : "Tinggi";
 
           let analysis = "";
-          if (score >= 70) {
-            analysis = `Health Score tinggi (${score}/100), sentimen ${sentiment}%, risiko ${riskLabel}. Pertahankan kualitas, ekspansi pasar dianjurkan.`;
+          if (!scoreAvailable) {
+            analysis = `Health Score dan risk belum tersedia karena sentiment tervalidasi belum tersedia. Sentiment positif: ${sentiment}.`;
+          } else if (score >= 70) {
+            analysis = `Health Score tinggi (${score}/100), sentimen ${sentiment}, risiko ${riskLabel}. Pertahankan kualitas, ekspansi pasar dianjurkan.`;
           } else if (score >= 50) {
-            analysis = `Skor ${score}/100, sentimen ${sentiment}%, risiko ${riskLabel}. Isu dominan: ${issue}. Perbaikan pada aspek ${issue} dapat meningkatkan skor.`;
+            analysis = `Skor ${score}/100, sentimen ${sentiment}, risiko ${riskLabel}. Isu dominan: ${issue}. Perbaikan pada aspek ${issue} dapat meningkatkan skor.`;
           } else {
-            analysis = `Skor rendah (${score}/100), sentimen ${sentiment}%, risiko ${riskLabel}. Isu dominan: ${issue}. Diperlukan intervensi segera pada ${issue}.`;
+            analysis = `Skor rendah (${score}/100), sentimen ${sentiment}, risiko ${riskLabel}. Isu dominan: ${issue}. Diperlukan intervensi segera pada ${issue}.`;
           }
 
           let rekomendasi = "";
-          if (score < 50)
+          if (!scoreAvailable)
+            rekomendasi = "Health Score dan rekomendasi berbasis sentiment belum tersedia.";
+          else if (score < 50)
             rekomendasi = "Segera perbaiki kemasan / kualitas produk.";
           else if (score < 70)
             rekomendasi = "Tingkatkan layanan atau fitur produk.";
           else rekomendasi = "Pertahankan dan tingkatkan distribusi.";
 
-          insightRows.push([p.name, analysis, rekomendasi]);
+          insightRows.push([
+            p.name,
+            p.contextLabel,
+            metadata.frequency,
+            metadata.scope,
+            metadata.productMappingId,
+            metadata.reviewDatasetId,
+            sentimentSnapshotLabel(insight),
+            insight?.executive_summary ?? insight?.summary ?? "",
+            analysis,
+            rekomendasi,
+          ]);
         });
         const wsInsight = XLSX.utils.aoa_to_sheet(insightRows);
         XLSX.utils.book_append_sheet(wb, wsInsight, "Insight");
@@ -713,7 +902,7 @@ export default function ReportPage() {
       }
     } catch (error) {
       console.error("Gagal mengekspor:", error);
-      alert("Terjadi kesalahan saat mengambil data produk. Silakan coba lagi.");
+      setExportError(error instanceof Error ? error.message : "Terjadi kesalahan saat menyiapkan laporan.");
     } finally {
       setExporting(false);
     }
@@ -812,6 +1001,8 @@ export default function ReportPage() {
         </label>
       </div>
 
+      {exportError && <p role="alert" className="text-sm text-danger">{exportError}</p>}
+
       <div className="glass-card border border-border overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full min-w-150 text-left">
@@ -822,6 +1013,7 @@ export default function ReportPage() {
                 </th>
                 <th className="px-4 py-3">Nama Produk</th>
                 <th className="px-4 py-3">Kategori</th>
+                <th className="px-4 py-3">Konteks Insight</th>
                 <th className="px-4 py-3 text-center">Health Score</th>
                 <th className="px-4 py-3 text-center">Risiko</th>
               </tr>
@@ -829,26 +1021,36 @@ export default function ReportPage() {
             <tbody className="divide-y divide-border text-sm">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-muted">
+                  <td colSpan={6} className="px-4 py-8 text-center text-muted">
                     Memuat produk...
                   </td>
                 </tr>
               ) : filteredProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-muted">
+                  <td colSpan={6} className="px-4 py-8 text-center text-muted">
                     Tidak ada produk ditemukan.
                   </td>
                 </tr>
               ) : (
                 filteredProducts.map((p) => {
-                  const insight = p.insights?.[0];
-                  const risk = insight?.riskLevel || "low";
+                  const resolution = contextResolutions.get(p.id) ?? { kind: "none" as const };
+                  const contexts = (p.contexts ?? []).filter((context) =>
+                    Boolean(getInsightContextKey(p.id, context)),
+                  );
+                  const insight = resolution.kind === "selected" ? resolution.context : null;
+                  const scoreAvailable =
+                    insight?.healthScoreAvailable === true &&
+                    insight?.sentimentAvailable === true &&
+                    insight?.scope === "MAPPED_COMBINED";
+                  const risk = scoreAvailable && ["high", "medium", "low"].includes(insight?.riskLevel)
+                    ? insight.riskLevel
+                    : "unavailable";
                   const riskColor =
                     risk === "low"
                       ? "text-secondary"
                       : risk === "medium"
                         ? "text-primary"
-                        : "text-danger";
+                        : risk === "high" ? "text-danger" : "text-muted";
                   return (
                     <tr
                       key={p.id}
@@ -868,12 +1070,59 @@ export default function ReportPage() {
                       <td className="px-4 py-3 text-muted">
                         {p.category ?? "-"}
                       </td>
+                      <td className="px-4 py-3">
+                        {contexts.length === 0 ? (
+                          <p className="text-xs text-muted">Belum ada konteks Insight aktif.</p>
+                        ) : contexts.length === 1 && resolution.kind !== "invalid" ? (
+                          <div>
+                            <p className="text-xs text-muted">{insightContextLabel(contexts[0])}</p>
+                            <p className="text-xs text-muted">{reportSentimentAvailabilityLabel(contexts[0].sentimentAvailable)}</p>
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            <label className="sr-only" htmlFor={`report-context-${p.id}`}>
+                              Pilih konteks Insight untuk {p.name}
+                            </label>
+                            <select
+                              id={`report-context-${p.id}`}
+                              aria-label={`Pilih konteks Insight untuk ${p.name}`}
+                              value={insight ? getInsightContextKey(p.id, insight) ?? "" : ""}
+                              onChange={(event) => {
+                                setSelectedContextKeys((current) => ({
+                                  ...current,
+                                  [p.id]: event.target.value,
+                                }));
+                                setExportError("");
+                              }}
+                              className="max-w-64 rounded-md border border-border bg-card px-2 py-1 text-xs"
+                            >
+                              <option value="">Pilih konteks</option>
+                              {contexts.map((context) => {
+                                const key = getInsightContextKey(p.id, context)!;
+                                return <option key={key} value={key}>{insightContextLabel(context)}</option>;
+                              })}
+                            </select>
+                            {insight && (
+                              <p className="text-xs text-muted">
+                                {reportSentimentAvailabilityLabel(insight.sentimentAvailable)}
+                              </p>
+                            )}
+                            {resolution.kind === "invalid" && (
+                              <p role="alert" className="text-xs text-danger">
+                                Konteks sebelumnya tidak aktif. Pilih konteks aktif secara eksplisit.
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-center font-bold text-foreground">
-                        {insight?.healthScore ?? "-"}
+                        {scoreAvailable ? insight.healthScore : "-"}
                       </td>
                       <td className="px-4 py-3 text-center">
                         <span className={`text-xs font-medium ${riskColor}`}>
-                          {risk === "low"
+                          {risk === "unavailable"
+                            ? "Belum tersedia"
+                            : risk === "low"
                             ? "Rendah"
                             : risk === "medium"
                               ? "Sedang"

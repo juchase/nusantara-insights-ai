@@ -4,20 +4,40 @@ import { useState } from "react";
 import Link from "next/link";
 import { Menu, X } from "lucide-react";
 import { useRouter } from "next/navigation";
+import { signIn } from "next-auth/react";
 
 export default function Navbar() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [startingDemo, setStartingDemo] = useState(false);
+  const [demoError, setDemoError] = useState("");
   const router = useRouter();
 
   const handleDemo = async () => {
+    if (startingDemo) return;
+    setStartingDemo(true);
+    setDemoError("");
     try {
       const res = await fetch("/api/demo/spawn", { method: "POST" });
-      if (res.ok) {
-        router.push("/dashboard");
-        router.refresh();
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.credentials) {
+        throw new Error(data?.error || "Demo belum dapat dimulai. Coba lagi nanti.");
       }
+      localStorage.setItem(
+        "demoExpireAt",
+        new Date(data.expiresAt).getTime().toString(),
+      );
+      const result = await signIn("credentials", {
+        email: data.credentials.email,
+        password: data.credentials.password,
+        redirect: false,
+      });
+      if (result?.error) throw new Error("Login demo gagal. Silakan coba lagi.");
+      router.push("/dashboard");
+      router.refresh();
     } catch (error) {
-      console.error("Demo error:", error);
+      setDemoError(error instanceof Error ? error.message : "Demo belum dapat dimulai.");
+    } finally {
+      setStartingDemo(false);
     }
   };
 
@@ -63,6 +83,7 @@ export default function Navbar() {
 
         {/* Desktop Actions */}
         <div className="hidden md:flex items-center gap-4">
+          {demoError && <span role="alert" className="max-w-48 text-xs text-danger">{demoError}</span>}
           <Link
             href="/login"
             className="text-sm font-medium text-muted hover:text-foreground transition-colors"
@@ -71,9 +92,10 @@ export default function Navbar() {
           </Link>
           <button
             onClick={handleDemo}
+            disabled={startingDemo}
             className="btn-primary h-10 px-6 text-sm font-bold"
           >
-            Mulai Demo
+            {startingDemo ? "Menyiapkan demo…" : "Mulai Demo"}
           </button>
         </div>
 
@@ -89,6 +111,7 @@ export default function Navbar() {
       {/* Mobile Menu */}
       {mobileMenuOpen && (
         <div className="md:hidden glass border-t border-border px-6 py-4 space-y-4">
+          {demoError && <p role="alert" className="text-xs text-danger">{demoError}</p>}
           <Link
             href="#solusi"
             className="block text-sm text-muted hover:text-primary"
@@ -124,7 +147,7 @@ export default function Navbar() {
             }}
             className="w-full btn-primary h-8 text-sm font-bold"
           >
-            Mulai Demo
+            {startingDemo ? "Menyiapkan demo…" : "Mulai Demo"}
           </button>
         </div>
       )}

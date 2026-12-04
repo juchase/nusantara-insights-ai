@@ -32,8 +32,8 @@ export default function Hero() {
       });
 
       if (!res.ok) {
-        const errorText = await res.text();
-        throw new Error(errorText || "Gagal memulai sesi demo.");
+        const payload = await res.json().catch(() => null);
+        throw new Error(payload?.error || "Gagal memulai sesi demo.");
       }
 
       const data = await res.json();
@@ -45,18 +45,25 @@ export default function Hero() {
       }
 
       // Auto-login
-      await signIn("credentials", {
+      const loginResult = await signIn("credentials", {
         email: data.credentials.email,
         password: data.credentials.password,
         redirect: false,
       });
+      if (loginResult?.error) {
+        throw new Error("Login demo gagal. Silakan coba lagi.");
+      }
 
       router.push("/dashboard");
 
       router.refresh();
-    } catch (err: any) {
+    } catch (err) {
       console.error(err);
-      setError(err.message || "Terjadi kesalahan. Silakan coba lagi.");
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Terjadi kesalahan. Silakan coba lagi.",
+      );
     } finally {
       setLoading(false);
     }
@@ -144,7 +151,7 @@ export default function Hero() {
                   </>
                 ) : (
                   <>
-                    Coba Demo Gratis - 5 Menit Selesai
+                    Coba Demo Gratis — 2 Jam Akses
                     <ArrowRight
                       size={14}
                       className="transition-transform group-hover:translate-x-0.5"

@@ -1,4 +1,6 @@
 def calculate_health_score(positive, negative, growth_percentage):
+    if positive is None or negative is None:
+        return None
     # Cast ke float untuk menghindari TypeError saat nilai berasal dari
     # Decimal (PostgreSQL) atau tipe numerik lain dari ORM
     p = float(positive or 0)
@@ -13,7 +15,9 @@ def calculate_health_score(positive, negative, growth_percentage):
     return max(0, min(100, round(score)))
 
 
-def get_health_label(score: int) -> str:
+def get_health_label(score: int | None) -> str:
+    if score is None:
+        return "Belum tersedia"
     if score >= 75:
         return "Sangat Baik"
     elif score >= 55:

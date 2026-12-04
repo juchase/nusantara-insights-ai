@@ -1,41 +1,53 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import {
+  isValidCronAuthorization,
+  lockExpiredDemoUserIds,
+} from "@/lib/demo-abuse-guards.mjs";
 
 export async function POST(request: Request) {
   const cronSecret = process.env.CRON_SECRET;
   const authorization = request.headers.get("authorization");
-  if (!cronSecret || authorization !== `Bearer ${cronSecret}`) {
+  if (!isValidCronAuthorization(authorization, cronSecret)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   try {
     const now = new Date();
 
-    // Cari user demo yang sudah kadaluarsa
-    const expiredUsers = await prisma.user.findMany({
-      where: {
-        isDemo: true,
-        expiresAt: { lte: now },
-      },
+    const deleted = await prisma.$transaction(async (tx) => {
+      const ids = await lockExpiredDemoUserIds(tx, now);
+      if (ids.length === 0) return 0;
+
+      const products = await tx.product.findMany({ where: { userId: { in: ids } }, select: { id: true } });
+      const productIds = products.map((product) => product.id);
+      if (productIds.length) {
+        await tx.productMappingStatusEvent.deleteMany({ where: { ownerUserId: { in: ids } } });
+        await tx.productMapping.deleteMany({ where: { ownerUserId: { in: ids } } });
+        await tx.legacyProductMigration.deleteMany({ where: { ownerUserId: { in: ids } } });
+        await tx.insight.deleteMany({ where: { productId: { in: productIds } } });
+        await tx.keywordSummary.deleteMany({ where: { productId: { in: productIds } } });
+        await tx.forecastModelSelection.deleteMany({ where: { productId: { in: productIds } } });
+        await tx.prediction.deleteMany({ where: { productId: { in: productIds } } });
+        await tx.review.deleteMany({ where: { productId: { in: productIds } } });
+        await tx.sales.deleteMany({ where: { productId: { in: productIds } } });
+        await tx.aiLog.deleteMany({ where: { productId: { in: productIds } } });
+        await tx.product.deleteMany({ where: { id: { in: productIds } } });
+      }
+      await tx.dataset.deleteMany({ where: { ownerUserId: { in: ids } } });
+      await tx.notification.deleteMany({ where: { userId: { in: ids } } });
+      const removed = await tx.user.deleteMany({
+        where: {
+          id: { in: ids },
+          isDemo: true,
+          expiresAt: { lte: now },
+        },
+      });
+      return removed.count;
     });
 
-    console.log(
-      `🧹 Menemukan ${expiredUsers.length} demo user yang kadaluarsa.`,
-    );
+    console.log(`Demo cleanup removed ${deleted} expired demo accounts.`);
 
-    if (expiredUsers.length > 0) {
-      const ids = expiredUsers.map((u) => u.id);
-
-      // Hapus semua user berikut datanya sekaligus (Cascade via Prisma)
-      await prisma.user.deleteMany({
-        where: { id: { in: ids } },
-      });
-
-      console.log(
-        `✅ Berhasil menghapus ${expiredUsers.length} demo user beserta datanya.`,
-      );
-    }
-
-    return NextResponse.json({ deleted: expiredUsers.length });
+    return NextResponse.json({ deleted });
   } catch (error) {
     console.error("❌ Cleanup error:", error);
     return NextResponse.json(

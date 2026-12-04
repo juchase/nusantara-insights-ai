@@ -8,6 +8,7 @@ interface Props {
   neutral: number;
   negative: number;
   loading: boolean;
+  available?: boolean | null;
 }
 
 const BARS = [
@@ -25,9 +26,26 @@ export default function SentimentDistribution({
   neutral,
   negative,
   loading,
+  available,
 }: Props) {
   if (loading) return <SentimentDistributionSkeleton />;
-  if (positive === 0 && neutral === 0 && negative === 0) return null;
+  if (available === false) {
+    return (
+      <div className="glass-card border border-border p-5">
+        <p className="text-sm font-bold text-foreground mb-1">Distribusi Sentimen</p>
+        <p className="text-xs text-muted">Analisis sentiment belum tersedia untuk produk ini.</p>
+      </div>
+    );
+  }
+  if (available === null) {
+    return (
+      <div className="glass-card border border-border p-5" role="status">
+        <p className="text-sm font-bold text-foreground mb-1">Distribusi Sentimen</p>
+        <p className="text-xs text-muted">Status sentiment belum diketahui.</p>
+      </div>
+    );
+  }
+  if (available !== true && positive === 0 && neutral === 0 && negative === 0) return null;
 
   const data = { positive, neutral, negative };
 

@@ -7,35 +7,21 @@ import SalesChart from "@/components/dashboard/SalesChart";
 import { mergeForecastData } from "@/lib/mergeForecastData";
 import { safeFetch } from "@/lib/safe-fetch";
 import { getSelectedProductId, setSelectedProductId } from "@/lib/product-selection";
+import { aggregateWeeklySales } from "@/lib/weekly-sales.mjs";
 
-type Product = { id: string; name: string };
+type Product = { id: string; name: string; datasetType?: "REVIEW" | "SALES" | "LEGACY_UNCLASSIFIED" | null };
 type ForecastPoint = { date: string; actual?: number | null; predicted?: number | null };
 type SalesPoint = { date: string; quantity: number };
 type PredictionPoint = { predictionDate: string; predictedSales: number; freq?: string; modelVersion?: string | null };
 type Confidence = { score: number | null; status: "available" | "unavailable"; reason?: string | null; label: string; message: string; color: "green" | "yellow" | "red" | "gray" };
 type Validation = { mae: number | null; rmse: number | null; wape: number | null; n_predictions: number };
 type ForecastResponse = {
-  status: string; product_id: string; freq: "D" | "W"; model_selected: string; model_used: string;
+  status: string; evaluation_status?: string; product_id?: string; freq?: "D" | "W"; model_selected: string | null; model_used: string | null;
   strategy: string; fallback_used: boolean; data_points: number; totalInserted: number;
-  validation: Validation; confidence: Confidence;
-  forecast_summary: { avg: number; min: number; max: number };
+  evaluation_version?: string | null; evaluated_at?: string | null; decision_recorded_at?: string | null;
+  validation: Validation | null; confidence: Confidence;
+  forecast_summary?: { avg: number; min: number; max: number };
 };
-
-function weekStartingMonday(value: string): string {
-  const date = new Date(`${value.slice(0, 10)}T00:00:00.000Z`);
-  const daysSinceMonday = (date.getUTCDay() + 6) % 7;
-  date.setUTCDate(date.getUTCDate() - daysSinceMonday);
-  return date.toISOString().slice(0, 10);
-}
-
-function aggregateWeeklySales(sales: SalesPoint[]): SalesPoint[] {
-  const totals = new Map<string, number>();
-  for (const sale of sales) {
-    const monday = weekStartingMonday(sale.date);
-    totals.set(monday, (totals.get(monday) ?? 0) + sale.quantity);
-  }
-  return Array.from(totals, ([date, quantity]) => ({ date, quantity })).sort((a, b) => a.date.localeCompare(b.date));
-}
 
 function calculateGrowth(data: ForecastPoint[], frequency: "D" | "W"): number {
   const actual = data
@@ -64,6 +50,8 @@ export default function ForecastPage() {
   const [growth, setGrowth] = useState(0);
   const [modelUsed, setModelUsed] = useState("");
   const [strategy, setStrategy] = useState("");
+  const [evaluationStatus, setEvaluationStatus] = useState("");
+  const [decisionRecordedAt, setDecisionRecordedAt] = useState<string | null>(null);
   const [fallbackUsed, setFallbackUsed] = useState(false);
   const [dataPoints, setDataPoints] = useState(0);
   const [lastActualDate, setLastActualDate] = useState<string | null>(null);
@@ -78,10 +66,11 @@ export default function ForecastPage() {
     const loadProducts = async () => {
       const data = await safeFetch<Product[]>("/api/products", []);
       if (!active) return;
-      setProducts(data);
-      if (data.length) {
+      const salesProducts = data.filter((product) => product.datasetType === "SALES");
+      setProducts(salesProducts);
+      if (salesProducts.length) {
         const savedProductId = getSelectedProductId();
-        const initialProduct = data.find((item) => item.id === savedProductId) ?? data[0];
+        const initialProduct = salesProducts.find((item) => item.id === savedProductId) ?? salesProducts[0];
         setSelectedProduct(initialProduct.id);
       }
       else setLoading(false);
@@ -112,6 +101,8 @@ export default function ForecastPage() {
     setValidation(result.validation ?? null);
     setModelUsed(result.model_used ?? result.model_selected ?? "");
     setStrategy(result.strategy ?? "");
+    setEvaluationStatus(result.evaluation_status ?? result.status ?? "unavailable");
+    setDecisionRecordedAt(result.decision_recorded_at ?? null);
     setFallbackUsed(Boolean(result.fallback_used));
     setDataPoints(Number(result.data_points ?? 0));
   }, []);
@@ -137,6 +128,8 @@ export default function ForecastPage() {
       setValidation(result.validation ?? null);
       setModelUsed(result.model_used ?? "");
       setStrategy(result.strategy ?? "");
+      setEvaluationStatus(result.evaluation_status ?? result.status ?? "unavailable");
+      setDecisionRecordedAt(result.decision_recorded_at ?? null);
       setFallbackUsed(Boolean(result.fallback_used));
       setDataPoints(Number(result.data_points ?? 0));
       await fetchForecastData(selectedProduct, freq);
@@ -196,7 +189,9 @@ export default function ForecastPage() {
         <p className="mt-1 text-xs text-muted">{loading ? "Memuat prediksi..." : `${forecastData.length} titik data · horizon ${horizonLabel}`}</p>
         {modelUsed && <div className="mt-3 flex flex-wrap gap-2 text-xs">
           <span className="rounded-full bg-secondary/15 px-2.5 py-1 text-secondary">Model: {modelUsed}</span>
-          {strategy && <span className="rounded-full bg-card px-2.5 py-1 text-muted">Strategi: {strategy}</span>}
+          {strategy && <span className="rounded-full bg-card px-2.5 py-1 text-muted">Sumber: {strategy === "static_registry" ? "Registry statis" : strategy === "adaptive_selection" ? "Evaluasi adaptif" : strategy}</span>}
+          {evaluationStatus && <span className="rounded-full bg-card px-2.5 py-1 text-muted">Status selection: {evaluationStatus}</span>}
+          {decisionRecordedAt && <span className="rounded-full bg-card px-2.5 py-1 text-muted">Keputusan dicatat: {new Date(decisionRecordedAt).toLocaleString("id-ID")}</span>}
           <span className={`rounded-full px-2.5 py-1 ${fallbackUsed ? "bg-primary/15 text-primary" : "bg-secondary/15 text-secondary"}`}>{fallbackUsed ? "Fallback digunakan" : "Model selection berhasil"}</span>
           {dataPoints > 0 && <span className="rounded-full bg-card px-2.5 py-1 text-muted">{dataPoints} data historis</span>}
         </div>}
@@ -211,7 +206,7 @@ export default function ForecastPage() {
       <div className="glass-card border border-border p-5 mt-4">
         <p className="text-sm font-medium text-foreground mb-4">Detail Prediksi {freq === "D" ? "7 Hari" : "4 Minggu"}</p>
         <div className="overflow-x-auto"><table className="w-full border-collapse">
-          <thead><tr>{["Tanggal", "Prediksi (unit)", "Keterangan"].map((heading) => <th key={heading} className="text-left text-[11px] font-medium uppercase tracking-wider text-muted py-2 px-2 border-b border-border">{heading}</th>)}</tr></thead>
+          <thead><tr>{[freq === "D" ? "Tanggal" : "Minggu mulai (Senin)", "Prediksi (unit)", "Keterangan"].map((heading) => <th key={heading} className="text-left text-[11px] font-medium uppercase tracking-wider text-muted py-2 px-2 border-b border-border">{heading}</th>)}</tr></thead>
           <tbody>{forecastData.filter((point) => point.predicted != null).map((point) => <tr key={point.date} className="border-b border-border/10 last:border-0">
             <td className="text-sm text-muted py-3 px-2">{point.date}</td>
             <td className="text-sm font-medium text-foreground py-3 px-2">{Number(point.predicted ?? 0).toLocaleString("id-ID", { maximumFractionDigits: 2 })} unit</td>

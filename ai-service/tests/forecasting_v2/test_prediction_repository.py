@@ -45,7 +45,7 @@ def test_daily_history_clips_negative_sales():
 
 
 
-def test_weekly_history_uses_w_monday():
+def test_weekly_history_uses_iso_monday_to_sunday_buckets():
     daily = pd.DataFrame({
         "ds": pd.date_range("2024-01-01", periods=14, freq="D"),
         "y": [1.0] * 14,
@@ -53,13 +53,12 @@ def test_weekly_history_uses_w_monday():
 
     result = aggregate_weekly_history(daily)
 
-    assert len(result) == 3
-    assert result["y"].tolist() == [1.0, 7.0, 6.0]
+    assert len(result) == 2
+    assert result["y"].tolist() == [7.0, 7.0]
 
     assert result["ds"].tolist() == [
         pd.Timestamp("2024-01-01"),
         pd.Timestamp("2024-01-08"),
-        pd.Timestamp("2024-01-15"),
     ]
 
 
@@ -85,6 +84,15 @@ def test_weekly_forecast_dates():
     assert len(dates) == 4
     assert str(dates[0]) == "2024-01-15"
     assert str(dates[-1]) == "2024-02-05"
+
+
+def test_weekly_forecast_dates_reject_non_monday_history_label():
+    with pytest.raises(ValueError, match="harus hari Senin"):
+        build_forecast_dates(
+            last_history_date="2024-01-10",
+            frequency="W",
+            horizon=4,
+        )
 
 
 def test_empty_history_returns_empty_dataframe():

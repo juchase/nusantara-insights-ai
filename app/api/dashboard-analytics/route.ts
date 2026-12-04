@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { summarizeSentiments } from "@/lib/sentiment-aggregation.mjs";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../auth/[...nextauth]/route";
 import { NextRequest, NextResponse } from "next/server";
@@ -20,6 +21,7 @@ export async function GET(req: NextRequest) {
     where: {
       id: productId,
       userId: session.user.id,
+      dataset: { type: "REVIEW" },
     },
   });
 
@@ -48,29 +50,14 @@ export async function GET(req: NextRequest) {
 
   const totalReviews = reviews.length;
 
-  const positiveCount = reviews.filter(
-    (r) => r.sentiment === "positive",
-  ).length;
-
-  const neutralCount = reviews.filter((r) => r.sentiment === "neutral").length;
-
-  const negativeCount = reviews.filter(
-    (r) => r.sentiment === "negative",
-  ).length;
+  const sentimentSummary = summarizeSentiments(reviews);
 
   const totalRating = reviews.reduce((sum, r) => sum + r.rating, 0);
 
   const avgRating = totalReviews > 0 ? totalRating / totalReviews : 0;
 
   const sentimentStats = {
-    positive:
-      totalReviews > 0 ? Math.round((positiveCount / totalReviews) * 100) : 0,
-
-    neutral:
-      totalReviews > 0 ? Math.round((neutralCount / totalReviews) * 100) : 0,
-
-    negative:
-      totalReviews > 0 ? Math.round((negativeCount / totalReviews) * 100) : 0,
+    ...sentimentSummary.percentages,
   };
 
   const chartMap = new Map<string, number>();

@@ -10,6 +10,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   FileText,
+  Link2,
 } from "lucide-react";
 import SVGComponent from "../svg/logo";
 
@@ -20,6 +21,7 @@ const NAV = [
       { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
       { href: "/dashboard/report", label: "Laporan", icon: FileText },
       { href: "/dashboard/products", label: "Produk", icon: Package },
+      { href: "/dashboard/mappings", label: "Pemetaan Produk", icon: Link2 },
       { href: "/dashboard/reviews", label: "Ulasan", icon: Star },
     ],
   },

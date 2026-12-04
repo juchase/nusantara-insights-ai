@@ -3,9 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../auth/[...nextauth]/route";
-import { NextRequest } from "next/server";
 
-export async function GET(request: NextRequest) {
+export async function GET() {
   try {
     const session = await getServerSession(authOptions);
     if (!session || !session.user) {
@@ -15,19 +14,11 @@ export async function GET(request: NextRequest) {
     const products = await prisma.product.findMany({
       where: {
         userId: session.user.id, // perbaikan utama
+        dataset: { type: "REVIEW" },
       },
       include: {
         reviews: {
           select: { sentiment: true, rating: true },
-        },
-        insights: {
-          orderBy: { createdAt: "desc" },
-          take: 1,
-          select: {
-            healthScore: true,
-            riskLevel: true,
-            dominantIssue: true,
-          },
         },
       },
     });
@@ -36,35 +27,43 @@ export async function GET(request: NextRequest) {
     const ranked = products
       .filter((p) => p.reviews.length > 0) // lebih aman daripada _count
       .map((p) => {
-        const total = p.reviews.length;
-        const positive = p.reviews.filter(
+        const analyzedReviews = p.reviews.filter((r) =>
+          r.sentiment === "positive" || r.sentiment === "negative" || r.sentiment === "neutral",
+        );
+        const analyzedTotal = analyzedReviews.length;
+        const positive = analyzedReviews.filter(
           (r) => r.sentiment === "positive",
         ).length;
-        const negative = p.reviews.filter(
+        const negative = analyzedReviews.filter(
           (r) => r.sentiment === "negative",
         ).length;
+        const total = p.reviews.length;
         const avgRating =
           p.reviews.reduce((sum, r) => sum + (r.rating ?? 0), 0) / total;
         const positiveRate =
-          total > 0 ? Math.round((positive / total) * 100) : 0;
+          analyzedTotal > 0 ? Math.round((positive / analyzedTotal) * 100) : null;
         const negativeRate =
-          total > 0 ? Math.round((negative / total) * 100) : 0;
-        const latestInsight = p.insights[0];
-
-        const healthScore =
-          latestInsight?.healthScore ??
-          Math.round(50 + positiveRate * 0.3 - negativeRate * 0.2);
+          analyzedTotal > 0 ? Math.round((negative / analyzedTotal) * 100) : null;
+        const healthScore = analyzedTotal > 0
+          ? Math.min(100, Math.max(0, Math.round(
+              50 + (positive / analyzedTotal) * 100 * 0.3 - (negative / analyzedTotal) * 100 * 0.2,
+            )))
+          : null;
+        const riskLevel = healthScore === null
+          ? "unavailable"
+          : healthScore < 35 ? "high" : healthScore < 55 ? "medium" : "low";
 
         return {
           id: p.id,
           name: p.name,
           totalReviews: total,
+          sentimentAvailable: analyzedTotal > 0,
           positiveRate,
           negativeRate,
           avgRating: Math.round(avgRating * 10) / 10,
-          healthScore: Math.min(100, Math.max(0, healthScore)),
-          riskLevel: latestInsight?.riskLevel ?? "unknown",
-          dominantIssue: latestInsight?.dominantIssue ?? "—",
+          healthScore,
+          riskLevel,
+          dominantIssue: "unavailable",
           negativeCount: negative,
         };
       });
@@ -79,14 +78,18 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const byHealth = [...ranked].sort((a, b) => b.healthScore - a.healthScore);
+    const byHealth = [...ranked].sort((a, b) =>
+      Number(b.healthScore !== null) - Number(a.healthScore !== null) ||
+      (b.healthScore ?? -1) - (a.healthScore ?? -1),
+    );
+    const availableHealthRanks = byHealth.filter((product) => product.healthScore !== null);
     const byNegative = [...ranked].sort(
       (a, b) => b.negativeCount - a.negativeCount,
     );
 
     return NextResponse.json({
-      best: byHealth[0],
-      worst: byHealth[byHealth.length - 1],
+      best: availableHealthRanks[0] ?? null,
+      worst: availableHealthRanks[availableHealthRanks.length - 1] ?? null,
       mostComplaints: byNegative[0],
       all: byHealth,
       total: ranked.length,

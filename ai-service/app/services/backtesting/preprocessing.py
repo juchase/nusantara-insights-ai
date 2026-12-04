@@ -94,9 +94,11 @@ def prepare_weekly_data(
 
         weekly = (
             group["y"]
-            .resample("W-MON")
+            .resample("W-SUN")
             .sum()
         )
+        # Model selection and forecast dates use ISO week-start labels (Monday).
+        weekly.index = weekly.index - pd.Timedelta(days=6)
 
         product_weekly = pd.DataFrame({
             "product_id": product_id,

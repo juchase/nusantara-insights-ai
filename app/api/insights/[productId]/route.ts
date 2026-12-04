@@ -2,9 +2,24 @@ import { NextResponse, NextRequest } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../../auth/[...nextauth]/route";
+import { resolveInsightReviewProduct } from "@/lib/insight-mapping-provenance.mjs";
+import { requestInternalService } from "@/lib/internal-api-client.mjs";
+import { isCanonicalSentiment, summarizeSentiments } from "@/lib/sentiment-aggregation.mjs";
+import { buildInsightSentimentView } from "@/lib/insight-sentiment-view.mjs";
+import {
+  InsightGenerationRequestError,
+  normalizeInsightGenerationRequest,
+} from "@/lib/insight-generation-request.mjs";
+import {
+  InsightReaderContextError,
+  buildInsightReaderWhere,
+  getInsightContextDescriptor,
+  parseInsightReaderContext,
+  selectAvailableInsightContext,
+} from "@/lib/insight-reader-context.mjs";
 
 export async function GET(
-  _req: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ productId: string }> },
 ) {
   const session = await getServerSession(authOptions);
@@ -12,54 +27,159 @@ export async function GET(
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  let readerContext: ReturnType<typeof parseInsightReaderContext>;
+  try {
+    readerContext = parseInsightReaderContext(request.nextUrl.searchParams);
+  } catch (error) {
+    if (error instanceof InsightReaderContextError) {
+      return NextResponse.json({ error: error.message, code: error.code }, {
+        status: 400,
+      });
+    }
+    return NextResponse.json({ error: "Konteks Insight tidak valid.", code: "INVALID_CONTEXT" }, { status: 400 });
+  }
+
   try {
     const { productId } = await context.params;
-    const product = await prisma.product.findFirst({
-      where: { id: productId, userId: session.user.id },
-      select: { id: true },
-    });
-    if (!product) {
-      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-    }
+    return await prisma.$transaction(async (tx) => {
+      const product = await tx.product.findFirst({
+        where: { id: productId, userId: session.user.id, dataset: { type: "SALES", ownerUserId: session.user.id } },
+        select: { id: true },
+      });
+      if (!product) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 
-    const insight = await prisma.insight.findFirst({
-      where: { productId, product: { userId: session.user.id } },
-      orderBy: { createdAt: "desc" },
-    });
-    if (!insight) return NextResponse.json(null, { status: 200 });
+      if (readerContext.kind === "explicit" && readerContext.scope === "MAPPED_COMBINED") {
+        const mapping = await tx.productMapping.findFirst({
+          where: {
+            id: readerContext.productMappingId!,
+            ownerUserId: session.user.id,
+            salesProductId: productId,
+            status: "VALIDATED",
+            lastValidatedByUserId: { not: null },
+            lastValidatedAt: { not: null },
+            reviewDataset: { ownerUserId: session.user.id, type: "REVIEW", status: "PROCESSED" },
+            salesDataset: { ownerUserId: session.user.id, type: "SALES", status: "PROCESSED" },
+            reviewProduct: { userId: session.user.id, dataset: { ownerUserId: session.user.id, type: "REVIEW", status: "PROCESSED" } },
+            salesProduct: { id: productId, userId: session.user.id, dataset: { ownerUserId: session.user.id, type: "SALES", status: "PROCESSED" } },
+          },
+          select: { id: true },
+        });
+        if (!mapping) {
+          return NextResponse.json({ error: "ProductMapping tidak valid untuk konteks ini.", code: "INVALID_CONTEXT" }, { status: 409 });
+        }
+      }
 
-    const freq = insight.freq === "W" ? "W" : "D";
-    const [predictions, reviewStats, allReviews, selection] = await Promise.all([
-      prisma.prediction.findMany({
-        where: { productId, freq },
-        orderBy: { predictionDate: "asc" },
-        take: freq === "W" ? 4 : 7,
-      }),
-      prisma.review.groupBy({
-        by: ["sentiment"],
-        where: { productId },
-        _count: { sentiment: true },
-      }),
-      prisma.review.findMany({
-        where: { productId },
-        select: { sentiment: true, reviewDate: true },
-        orderBy: { reviewDate: "asc" },
-      }),
-      prisma.forecastModelSelection.findUnique({
-        where: { productId_frequency: { productId, frequency: freq } },
-      }),
-    ]);
+      const insightInclude = {
+        product: { select: { userId: true } },
+        productMapping: {
+          include: {
+            reviewDataset: true,
+            salesDataset: true,
+            reviewProduct: { include: { dataset: true } },
+            salesProduct: { include: { dataset: true } },
+          },
+        },
+      } as const;
+      const insightBaseWhere = {
+        productId,
+        product: { userId: session.user.id, dataset: { type: "SALES", ownerUserId: session.user.id } },
+        isActive: true,
+        isStale: false,
+      } as const;
 
-    const totalReviews = reviewStats.reduce((sum, row) => sum + row._count.sentiment, 0);
-    const countFor = (sentiment: string) =>
-      reviewStats.find((row) => row.sentiment === sentiment)?._count.sentiment ?? 0;
-    const positiveCount = countFor("positive");
-    const negativeCount = countFor("negative");
-    const neutralCount = countFor("neutral");
-    const percentage = (count: number) => totalReviews ? Math.round((count / totalReviews) * 1000) / 10 : 0;
+      let insight;
+      if (readerContext.kind === "explicit") {
+        insight = await tx.insight.findFirst({
+          where: { ...insightBaseWhere, ...buildInsightReaderWhere(readerContext) },
+          include: insightInclude,
+        });
+      } else {
+        const activeInsights = await tx.insight.findMany({
+          where: insightBaseWhere,
+          include: insightInclude,
+        });
+        const resolution = selectAvailableInsightContext(activeInsights, session.user.id);
+        if (resolution.kind === "none") return NextResponse.json(null, { status: 200 });
+        if (resolution.kind === "invalid") {
+          return NextResponse.json({ error: "Konteks Insight aktif tidak valid.", code: "INVALID_CONTEXT" }, { status: 409 });
+        }
+        if (resolution.kind === "required") {
+          return NextResponse.json({
+            error: "Pilih konteks Insight yang ingin ditampilkan.",
+            code: "CONTEXT_REQUIRED",
+            contexts: resolution.contexts,
+          }, { status: 409 });
+        }
+        insight = resolution.insight;
+      }
+      if (!insight) return NextResponse.json(null, { status: 200 });
+
+      const scopeResolution = resolveInsightReviewProduct(insight, insight.productMapping, session.user.id);
+      if (!scopeResolution.allowed) {
+        return NextResponse.json({ error: "Konteks Insight sudah tidak valid.", code: "INVALID_CONTEXT" }, { status: 409 });
+      }
+      const reviewProductId = scopeResolution.reviewProductId;
+
+      const freq = insight.freq;
+      if (freq !== "D" && freq !== "W") {
+        return NextResponse.json({ error: "Frequency Insight tersimpan tidak valid.", code: "INVALID_FREQUENCY" }, { status: 409 });
+      }
+      const [predictions, allReviews, selection] = await Promise.all([
+        tx.prediction.findMany({
+          where: { productId, freq },
+          orderBy: { predictionDate: "asc" },
+          take: freq === "W" ? 4 : 7,
+        }),
+        reviewProductId
+          ? tx.review.findMany({
+              where: { productId: reviewProductId },
+              select: { sentiment: true, reviewDate: true },
+              orderBy: { reviewDate: "asc" },
+            })
+          : Promise.resolve([]),
+        tx.forecastModelSelection.findUnique({
+          where: { productId_frequency: { productId, frequency: freq } },
+        }),
+      ]);
+
+    const analyzedReviews = allReviews.filter((item) => isCanonicalSentiment(item.sentiment));
+    const sentimentSummary = summarizeSentiments(analyzedReviews);
+    const totalReviews = sentimentSummary.analyzedTotal;
+    const sentimentAvailable = insight.sentimentAvailable === true
+      ? true
+      : insight.sentimentAvailable === false ? false : null;
+    const reviewAnalyticsAvailable =
+      insight.scope === "MAPPED_COMBINED" && Boolean(reviewProductId && totalReviews > 0);
+    const sentimentView = buildInsightSentimentView(insight);
+    const positiveCount = sentimentSummary.counts.positive;
+    const negativeCount = sentimentSummary.counts.negative;
+    const neutralCount = sentimentSummary.counts.neutral;
+    const percentage = (count: number) => reviewAnalyticsAvailable
+      ? Math.round((count / totalReviews) * 1000) / 10
+      : null;
 
     let sentimentTrendResponse: Record<string, unknown>;
-    if (allReviews.length < 10) {
+    if (!reviewProductId) {
+      sentimentTrendResponse = {
+        status: "unavailable",
+        first_period_positive: 0,
+        second_period_positive: 0,
+        delta: 0,
+        trend: "unavailable",
+        label: "Analisis sentiment belum tersedia",
+        message: "Belum ada ProductMapping Review–Sales yang tervalidasi.",
+      };
+    } else if (analyzedReviews.length === 0) {
+      sentimentTrendResponse = {
+        status: "unavailable",
+        first_period_positive: 0,
+        second_period_positive: 0,
+        delta: 0,
+        trend: "unavailable",
+        label: "Analisis sentiment belum tersedia",
+        message: "Belum ada ulasan dengan label sentiment valid pada mapping ini.",
+      };
+    } else if (analyzedReviews.length < 10) {
       sentimentTrendResponse = {
         status: "insufficient_data",
         first_period_positive: 0,
@@ -70,10 +190,10 @@ export async function GET(
         message: "Minimal 10 ulasan diperlukan untuk analisis tren",
       };
     } else {
-      const midpoint = Math.floor(allReviews.length / 2);
-      const first = allReviews.slice(0, midpoint);
-      const second = allReviews.slice(midpoint);
-      const positiveRate = (items: typeof allReviews) =>
+      const midpoint = Math.floor(analyzedReviews.length / 2);
+      const first = analyzedReviews.slice(0, midpoint);
+      const second = analyzedReviews.slice(midpoint);
+      const positiveRate = (items: typeof analyzedReviews) =>
         items.length ? Math.round((items.filter((item) => item.sentiment === "positive").length / items.length) * 1000) / 10 : 0;
       const firstPositive = positiveRate(first);
       const secondPositive = positiveRate(second);
@@ -121,15 +241,15 @@ export async function GET(
       ? insight.confidenceColor!
       : confidenceAvailable ? "red" : "gray";
 
-    return NextResponse.json({
-      executive_summary: insight.executiveSummary ?? "",
-      summary: insight.summary ?? "",
-      health_score: insight.healthScore ?? 0,
-      health_label: getHealthLabel(insight.healthScore ?? 0),
-      insights: insight.insights ?? [],
-      recommendations: insight.recommendations ?? [],
-      dominant_issue: insight.dominantIssue ?? "—",
-      risk_level: insight.riskLevel ?? "low",
+      return NextResponse.json({
+      executive_summary: sentimentView.executive_summary,
+      summary: sentimentView.summary,
+      health_score: sentimentView.health_score,
+      health_label: sentimentView.health_label ?? (sentimentView.health_score_available === true ? getHealthLabel(insight.healthScore ?? 0) : "Belum tersedia"),
+      insights: sentimentView.insights,
+      recommendations: sentimentView.recommendations,
+      dominant_issue: sentimentView.dominant_issue,
+      risk_level: sentimentView.risk_level,
       llm_used: insight.llmUsed ?? false,
       freq,
       modelVersion: insight.modelVersion ?? "unavailable",
@@ -137,12 +257,29 @@ export async function GET(
         positive_percentage: percentage(positiveCount),
         negative_percentage: percentage(negativeCount),
         neutral_percentage: percentage(neutralCount),
-        total_reviews: totalReviews,
+        total_reviews: reviewProductId ? totalReviews : null,
         growth_percentage: growthPercentage,
         forecast_trend: forecastTrend,
-        top_keyword: insight.dominantIssue ?? "",
+        top_keyword: sentimentView.dominant_issue,
       },
       sentiment_trend: sentimentTrendResponse,
+      sentiment_score: insight.sentimentScore,
+      review_analytics: {
+        status: reviewProductId ? (reviewAnalyticsAvailable ? "available" : "unavailable") : "not_applicable",
+        available: reviewAnalyticsAvailable,
+        analyzed_total: reviewProductId ? totalReviews : null,
+        positive_percentage: percentage(positiveCount),
+        negative_percentage: percentage(negativeCount),
+        neutral_percentage: percentage(neutralCount),
+        trend: sentimentTrendResponse,
+      },
+      scope: insight.scope,
+      productMappingId: insight.scope === "MAPPED_COMBINED" ? insight.productMappingId : null,
+      provenance: getInsightContextDescriptor(insight).provenance,
+      sentiment_available: sentimentAvailable,
+      sentiment_availability_status: sentimentView.sentiment_availability_status,
+      health_score_available: sentimentView.health_score_available,
+      health_score_basis: sentimentView.health_score_basis,
       confidence,
       confidence_context: {
         status: confidenceAvailable ? "available" : "unavailable",
@@ -161,7 +298,8 @@ export async function GET(
         evaluation_status: selection.evaluationStatus,
       } : null,
       forecastSummary,
-    });
+      });
+    }, { isolationLevel: "RepeatableRead" });
   } catch (error) {
     console.error("Error inside GET insights route:", error);
     return NextResponse.json({ message: "Internal server error" }, { status: 500 });
@@ -187,7 +325,11 @@ export async function POST(
 
   const { productId } = await context.params;
   const product = await prisma.product.findFirst({
-    where: { id: productId, userId: session.user.id },
+    where: {
+      id: productId,
+      userId: session.user.id,
+      dataset: { type: "SALES", ownerUserId: session.user.id },
+    },
     select: { id: true },
   });
   if (!product) {
@@ -202,45 +344,69 @@ export async function POST(
     );
   }
 
-  let body: { frequency?: "D" | "W" } = {};
+  let rawBody: unknown;
   try {
-    body = await request.json();
+    rawBody = await request.json();
   } catch {
-    body = {};
+    return NextResponse.json({ error: "Body JSON tidak valid", category: "INVALID_REQUEST" }, { status: 400 });
   }
-  const frequency = body.frequency ?? "D";
-  if (frequency !== "D" && frequency !== "W") {
-    return NextResponse.json({ error: "frequency harus D atau W" }, { status: 400 });
+  let generationRequest: ReturnType<typeof normalizeInsightGenerationRequest>;
+  try {
+    generationRequest = normalizeInsightGenerationRequest(rawBody);
+  } catch (error) {
+    if (error instanceof InsightGenerationRequestError) {
+      return NextResponse.json({ error: error.message, category: error.code }, { status: 400 });
+    }
+    return NextResponse.json({ error: "Request Insight tidak valid", category: "INVALID_REQUEST" }, { status: 400 });
   }
 
-  const aiServiceUrl =
-    process.env.AI_SERVICE_URL ||
-    process.env.NEXT_PUBLIC_API_BASE_URL ||
-    "http://localhost:8000";
+  const aiServiceUrl = process.env.AI_SERVICE_URL;
 
   try {
-    const response = await fetch(
-      `${aiServiceUrl}/generate-insight/${encodeURIComponent(productId)}`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-internal-api-secret": internalSecret,
-        },
-        body: JSON.stringify({ frequency }),
-        cache: "no-store",
-      },
-    );
+    const requestResult = await requestInternalService({
+      serviceUrl: aiServiceUrl,
+      secret: internalSecret,
+      path: `/generate-insight/${encodeURIComponent(productId)}`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(generationRequest),
+      timeoutMs: 120000,
+    });
+    if (!requestResult.ok) {
+      console.error("Insight service request failed", { category: requestResult.category });
+      return NextResponse.json({ error: "AI service tidak tersedia", category: requestResult.category }, {
+        status: requestResult.category === "timeout" ? 504 : 503,
+      });
+    }
+    const response = requestResult.response;
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
-      return NextResponse.json(
-        { error: payload?.detail || payload?.error || "Gagal membuat Insight", detail: payload },
-        { status: response.status === 409 ? 409 : response.status === 422 ? 422 : 502 },
-      );
+      console.error("Insight service rejected request", { status: response.status });
+        const upstreamCode =
+          typeof payload?.detail === "object" && payload.detail !== null && "code" in payload.detail
+            ? payload.detail.code
+            : undefined;
+        const mappingErrors: Record<string, { status: number; error: string }> = {
+          AMBIGUOUS_MAPPING: { status: 409, error: "Pilih ProductMapping untuk konteks Insight ini." },
+          MAPPING_NOT_FOUND: { status: 404, error: "ProductMapping tidak ditemukan untuk produk ini." },
+          MAPPING_NOT_VALID: { status: 409, error: "ProductMapping sudah tidak valid. Muat ulang daftar mapping." },
+          MAPPING_CONTEXT_REQUIRED: { status: 400, error: "Pilih ProductMapping untuk MAPPED_COMBINED." },
+        };
+        if (typeof upstreamCode === "string" && mappingErrors[upstreamCode]) {
+          const mappedError = mappingErrors[upstreamCode];
+          return NextResponse.json({ error: mappedError.error, category: upstreamCode }, { status: mappedError.status });
+        }
+        if (response.status === 404) {
+          return NextResponse.json({ error: "Produk atau ProductMapping tidak ditemukan", category: "NOT_FOUND" }, { status: 404 });
+        }
+      return NextResponse.json({ error: "Gagal membuat Insight", category: response.status === 401 || response.status === 403 ? "authentication_rejected" : "upstream_http_error" }, {
+        status: response.status === 409 ? 409 : response.status === 422 ? 422 : 502,
+      });
     }
+    if (payload === null) return NextResponse.json({ error: "AI service mengembalikan respons tidak valid" }, { status: 502 });
     return NextResponse.json(payload);
-  } catch (error) {
-    console.error("AI Service Insight tidak dapat dijangkau:", error);
+  } catch {
+    console.error("Insight client failed", { category: "unexpected" });
     return NextResponse.json({ error: "AI service tidak dapat dijangkau" }, { status: 503 });
   }
 }

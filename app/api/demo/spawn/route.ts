@@ -1,22 +1,42 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { Product } from "@prisma/client";
+import { requestInternalService } from "@/lib/internal-api-client.mjs";
+import {
+  assertDemoCapacity,
+  DemoCapacityError,
+} from "@/lib/demo-abuse-guards.mjs";
 
 export const dynamic = "force-dynamic";
 
-export async function POST(request: NextRequest) {
+// Stable code-owned fixture identity. Product.name remains display-only.
+const DEMO_FIXTURE_KEY = "demo-airgun-v1";
+const PRODUCT_NAME = "Semprotan Angin Air Gun Duster";
+const REVIEW_FIXTURE = [
+  ["Produk sangat bagus, bersih dan tidak berdebu!", 5, "positive", "2025-10-01"],
+  ["Semprotan anginnya kencang, puas.", 4, "positive", "2025-10-05"],
+  ["Kemasan agak kurang rapi, tapi barangnya ok.", 3, "neutral", "2025-10-10"],
+  ["Sayang barang datang terlambat.", 2, "negative", "2025-10-12"],
+  ["Harga cukup mahal, tapi kualitas oke.", 4, "positive", "2025-10-15"],
+] as const;
+const SALES_FIXTURE = [4, 6, 3, 8, 5, 7, 2, 9, 4, 6] as const;
+
+export async function POST() {
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 2 * 60 * 60 * 1000);
+  const demoPassword = crypto.randomBytes(24).toString("base64url");
   try {
     const demoUserId = crypto.randomUUID();
     const email = `demo_${demoUserId}@temp.nusantarainsight.ai`;
-    const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
-    const hashedPassword = await bcrypt.hash("demo123", 10);
+    let hashedPassword = "";
+    let salesProduct: Product | undefined;
+    let reviewProductId: string | undefined;
 
-    let newProduct: Product | undefined;
-
-    // ── Transaksi atomik ──────────────────────────────────────────────────
     await prisma.$transaction(async (tx) => {
+      await assertDemoCapacity(tx, now);
+      hashedPassword = await bcrypt.hash(demoPassword, 10);
       const newUser = await tx.user.create({
         data: {
           id: demoUserId,
@@ -29,222 +49,105 @@ export async function POST(request: NextRequest) {
         },
       });
 
-      // Cari produk template
-      const templateProduct = await tx.product.findFirst({
-        include: { reviews: true, sales: true },
-        where: { name: { contains: "semprotan angin" } },
-      });
+      const [reviewDataset, salesDataset] = await Promise.all([
+        tx.dataset.create({ data: { ownerUserId: newUser.id, type: "REVIEW", source: DEMO_FIXTURE_KEY, sourceSystem: "DEMO_FIXTURE", displayName: "Ulasan demo", status: "PROCESSED", rowsAccepted: REVIEW_FIXTURE.length } }),
+        tx.dataset.create({ data: { ownerUserId: newUser.id, type: "SALES", source: DEMO_FIXTURE_KEY, sourceSystem: "DEMO_FIXTURE", displayName: "Penjualan demo", status: "PROCESSED", rowsAccepted: SALES_FIXTURE.length } }),
+      ]);
 
-      let productId: string;
+      const [reviewProduct, sales] = await Promise.all([
+        tx.product.create({ data: { id: crypto.randomUUID(), userId: newUser.id, datasetId: reviewDataset.id, externalProductKey: DEMO_FIXTURE_KEY, name: PRODUCT_NAME, category: "Elektronik" } }),
+        tx.product.create({ data: { id: crypto.randomUUID(), userId: newUser.id, datasetId: salesDataset.id, externalProductKey: DEMO_FIXTURE_KEY, name: PRODUCT_NAME, category: "Elektronik" } }),
+      ]);
+      reviewProductId = reviewProduct.id;
+      salesProduct = sales;
 
-      if (templateProduct) {
-        const cloned = await tx.product.create({
-          data: {
-            id: crypto.randomUUID(),
-            userId: newUser.id,
-            name: templateProduct.name,
-            category: templateProduct.category,
-          },
-        });
-        productId = cloned.id;
-
-        // Clone reviews – hanya ambil field yang diperlukan, tanpa menyebarkan id/productId
-        if (templateProduct.reviews.length) {
-          const reviewData = templateProduct.reviews.map((r) => ({
-            id: crypto.randomUUID(),
-            productId: cloned.id,
-            reviewText: r.reviewText,
-            rating: r.rating,
-            sentiment: r.sentiment,
-            reviewDate: r.reviewDate,
-            createdAt: new Date(),
-          }));
-          await tx.review.createMany({ data: reviewData });
-        }
-
-        // Clone sales
-        if (templateProduct.sales.length) {
-          const salesData = templateProduct.sales.map((s) => ({
-            id: crypto.randomUUID(),
-            productId: cloned.id,
-            date: s.date,
-            quantity: s.quantity,
-            promotionFlag: s.promotionFlag,
-          }));
-          await tx.sales.createMany({ data: salesData });
-        }
-      } else {
-        // ── Buat produk dummy langsung ──────────────────────────────────────
-        const dummyProduct = await tx.product.create({
-          data: {
-            id: crypto.randomUUID(),
-            userId: newUser.id,
-            name: "Semprotan Angin Air Gun Duster",
-            category: "Elektronik",
-          },
-        });
-        productId = dummyProduct.id;
-
-        // Review dummy (5 data)
-        const reviews = [
-          {
-            id: crypto.randomUUID(),
-            productId: dummyProduct.id,
-            reviewText: "Produk sangat bagus, bersih dan tidak berdebu!",
-            rating: 5,
-            sentiment: "positive",
-            reviewDate: new Date("2025-10-01"),
-            createdAt: new Date(),
-          },
-          {
-            id: crypto.randomUUID(),
-            productId: dummyProduct.id,
-            reviewText: "Semprotan anginnya kencang, puas.",
-            rating: 4,
-            sentiment: "positive",
-            reviewDate: new Date("2025-10-05"),
-            createdAt: new Date(),
-          },
-          {
-            id: crypto.randomUUID(),
-            productId: dummyProduct.id,
-            reviewText: "Kemasan agak kurang rapi, tapi barangnya ok.",
-            rating: 3,
-            sentiment: "neutral",
-            reviewDate: new Date("2025-10-10"),
-            createdAt: new Date(),
-          },
-          {
-            id: crypto.randomUUID(),
-            productId: dummyProduct.id,
-            reviewText: "Sayang barang datang terlambat.",
-            rating: 2,
-            sentiment: "negative",
-            reviewDate: new Date("2025-10-12"),
-            createdAt: new Date(),
-          },
-          {
-            id: crypto.randomUUID(),
-            productId: dummyProduct.id,
-            reviewText: "Harga cukup mahal, tapi kualitas oke.",
-            rating: 4,
-            sentiment: "positive",
-            reviewDate: new Date("2025-10-15"),
-            createdAt: new Date(),
-          },
-        ];
-        await tx.review.createMany({ data: reviews });
-
-        // Sales dummy (10 data)
-        const sales = [
-          { date: new Date("2025-09-20"), quantity: 4 },
-          { date: new Date("2025-09-24"), quantity: 6 },
-          { date: new Date("2025-09-28"), quantity: 3 },
-          { date: new Date("2025-10-02"), quantity: 8 },
-          { date: new Date("2025-10-06"), quantity: 5 },
-          { date: new Date("2025-10-10"), quantity: 7 },
-          { date: new Date("2025-10-14"), quantity: 2 },
-          { date: new Date("2025-10-18"), quantity: 9 },
-          { date: new Date("2025-10-22"), quantity: 4 },
-          { date: new Date("2025-10-26"), quantity: 6 },
-        ];
-        await tx.sales.createMany({
-          data: sales.map((s) => ({
-            id: crypto.randomUUID(),
-            productId: dummyProduct.id,
-            date: s.date,
-            quantity: s.quantity,
-            promotionFlag: Math.random() > 0.7,
-          })),
-        });
-      }
-
-      // ── Notifikasi dummy ──────────────────────────────────────────────
-      const dummyNotifications = [
-        {
-          title: "Selamat Datang di NusantaraInsight AI!",
-          message: "Anda sekarang menggunakan mode Demo.",
-          type: "info",
-        },
-        {
-          title: "Produk Demo Berhasil Dibuat",
-          message: `Produk "Semprotan Angin Air Gun Duster" telah ditambahkan.`,
-          type: "success",
-        },
-      ];
-      await tx.notification.createMany({
-        data: dummyNotifications.map((n) => ({
-          userId: demoUserId,
-          ...n,
-          read: false,
-          createdAt: new Date(),
+      await tx.review.createMany({
+        data: REVIEW_FIXTURE.map(([reviewText, rating, sentiment, date]) => ({
+          productId: reviewProduct.id,
+          reviewText,
+          rating,
+          sentiment,
+          reviewDate: new Date(`${date}T00:00:00.000Z`),
         })),
       });
-
-      const found = await tx.product.findUnique({ where: { id: productId } });
-      if (!found) throw new Error("Produk tidak ditemukan");
-      newProduct = found;
+      await tx.sales.createMany({
+        data: SALES_FIXTURE.map((quantity, index) => ({
+          productId: sales.id,
+          date: new Date(Date.UTC(2025, 8, 20 + index * 4)),
+          quantity,
+          promotionFlag: index % 3 === 0,
+        })),
+      });
+      await tx.notification.createMany({
+        data: [
+          { userId: newUser.id, title: "Selamat Datang di NusantaraInsight AI!", message: "Anda sekarang menggunakan mode Demo.", type: "info" },
+          { userId: newUser.id, title: "Dataset Demo Siap", message: "Ulasan dan penjualan demo disimpan sebagai dataset terpisah.", type: "success" },
+        ],
+      });
     });
 
-    // ── Forecasting V2 + Insight dari hasil tersimpan ─────────────────────
-    try {
-      const aiServiceUrl =
-        process.env.AI_SERVICE_URL ||
-        process.env.NEXT_PUBLIC_API_BASE_URL ||
-        "http://localhost:8000";
-      const internalSecret = process.env.INTERNAL_API_SECRET;
-
-      if (newProduct && internalSecret) {
-        for (const frequency of ["D", "W"] as const) {
-          const forecastResponse = await fetch(
-            `${aiServiceUrl}/forecast/v2/${encodeURIComponent(newProduct.id)}?frequency=${frequency}`,
-            {
-              method: "POST",
-              headers: { "x-internal-api-secret": internalSecret },
-              cache: "no-store",
-            },
-          );
-          if (!forecastResponse.ok) {
-            console.warn(`Forecasting V2 ${frequency} demo gagal: ${forecastResponse.status}`);
-          }
+    const aiServiceUrl = process.env.AI_SERVICE_URL;
+    const internalSecret = process.env.INTERNAL_API_SECRET;
+    if (salesProduct && internalSecret) {
+      const requests: Promise<void>[] = [];
+      const sendInternalPost = async (path: string, options: { headers?: HeadersInit; body?: BodyInit } = {}) => {
+        const request = await requestInternalService({
+          serviceUrl: aiServiceUrl,
+          secret: internalSecret,
+          path,
+          method: "POST",
+          headers: options.headers,
+          body: options.body,
+          timeoutMs: 5000,
+        });
+        if (!request.ok || !request.response.ok) {
+          throw new Error(request.ok ? `upstream_${request.response.status}` : request.category);
         }
+      };
 
-        const insightResponse = await fetch(
-          `${aiServiceUrl}/generate-insight/${encodeURIComponent(newProduct.id)}`,
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-internal-api-secret": internalSecret,
-            },
-            body: JSON.stringify({ frequency: "D" }),
-            cache: "no-store",
-          },
-        );
-        if (!insightResponse.ok) {
-          console.warn(`Generate Insight demo gagal: ${insightResponse.status}`);
-        }
-      } else if (!internalSecret) {
-        console.warn("INTERNAL_API_SECRET belum dikonfigurasi; forecasting demo dilewati.");
+      for (const frequency of ["D", "W"] as const) {
+        requests.push(sendInternalPost(
+          `/forecast/v2/${encodeURIComponent(salesProduct.id)}?frequency=${frequency}`,
+          {},
+        ));
       }
-    } catch (error) {
-      console.warn("FastAPI tidak dijangkau saat menyiapkan demo:", error);
+      requests.push(sendInternalPost(
+        `/generate-insight/${encodeURIComponent(salesProduct.id)}`,
+        {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ frequency: "D" }),
+        },
+      ));
+      if (reviewProductId) {
+        requests.push(sendInternalPost(
+          `/update-keyword-summary/${encodeURIComponent(reviewProductId)}`,
+          {},
+        ));
+      }
+      const results = await Promise.allSettled(requests);
+      const failed = results.filter((result) => result.status === "rejected").length;
+      if (failed) console.warn(`Demo AI initialization failures: ${failed}`);
+    } else if (!aiServiceUrl || !internalSecret) {
+      console.warn("Demo AI initialization skipped: internal service configuration unavailable");
     }
 
-    // ── Kembalikan credentials untuk auto-login di client ────────────────
     return NextResponse.json({
       success: true,
       expiresAt: expiresAt.toISOString(),
-      credentials: {
-        email,
-        password: "demo123",
-      },
+      credentials: { email, password: demoPassword },
     });
   } catch (error) {
-    console.error("❌ Gagal membuat demo sandbox:", error);
-    return NextResponse.json(
-      { error: "Internal Server Error" },
-      { status: 500 },
-    );
+    if (error instanceof DemoCapacityError) {
+      const retryAt = error.retryAt?.getTime();
+      const retryAfterSeconds = retryAt
+        ? Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))
+        : 300;
+      return NextResponse.json(
+        { error: "Demo sedang penuh. Silakan coba lagi beberapa saat." },
+        { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } },
+      );
+    }
+    console.error("Gagal membuat demo sandbox:", error);
+    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
   }
 }

@@ -71,6 +71,8 @@ def generate_structured_insights(
     product_name: str,
     keyword: str = None,
     category: str = None,
+    sentiment_available: bool = True,
+    include_category: bool = True,
 ):
     """
     Menghasilkan insights terstruktur (list of dict), rekomendasi (list),
@@ -82,7 +84,7 @@ def generate_structured_insights(
     raw_sentences = []
 
     # ---- Ambil keyword dominan dari database jika tidak diberikan ----
-    if keyword is None or category is None:
+    if include_category and (keyword is None or category is None):
         db_keyword, db_category = get_dominant_keyword(product_id)
         if db_keyword:
             keyword = keyword or db_keyword
@@ -92,54 +94,59 @@ def generate_structured_insights(
             category = category or "lainnya"
 
     # ---- SENTIMEN ----
-    if negative >= 50:
+    if sentiment_available and negative >= 50:
         insights.append({
             "type": "warning",
             "title": "Sentimen Negatif Sangat Tinggi",
             "description": f"Lebih dari separuh pelanggan ({negative:.0f}%) memberikan ulasan negatif.",
             "priority": "HIGH",
+            "evidenceDomain": "sentiment",
         })
         raw_sentences.append(
             f"{product_name} menerima {negative:.0f}% ulasan negatif dari total pelanggan, "
             "menunjukkan adanya ketidakpuasan yang perlu segera ditangani."
         )
-    elif negative > 30:
+    elif sentiment_available and negative > 30:
         insights.append({
             "type": "warning",
             "title": "Sentimen Negatif Tinggi",
             "description": f"Sentimen negatif mencapai {negative:.0f}%, perlu perhatian.",
             "priority": "HIGH",
+            "evidenceDomain": "sentiment",
         })
         raw_sentences.append(
             f"{product_name} menerima {negative:.0f}% ulasan negatif dari total pelanggan, "
             "menunjukkan adanya ketidakpuasan yang perlu segera ditangani."
         )
-    elif positive >= 70:
+    elif sentiment_available and positive >= 70:
         insights.append({
             "type": "positive",
             "title": "Sentimen Pelanggan Sangat Positif",
             "description": f"Sebanyak {positive:.0f}% pelanggan memberikan ulasan positif.",
             "priority": "LOW",
+            "evidenceDomain": "sentiment",
         })
         raw_sentences.append(
             f"Sebanyak {positive:.0f}% pelanggan memberikan ulasan positif terhadap produk {product_name}."
         )
-    elif positive >= 50:
+    elif sentiment_available and positive >= 50:
         insights.append({
             "type": "positive",
             "title": "Sentimen Pelanggan Positif",
             "description": f"Mayoritas pelanggan ({positive:.0f}%) memberikan ulasan positif.",
             "priority": "LOW",
+            "evidenceDomain": "sentiment",
         })
         raw_sentences.append(
             f"Mayoritas pelanggan ({positive:.0f}%) memberikan ulasan positif terhadap {product_name}."
         )
-    else:
+    elif sentiment_available:
         insights.append({
             "type": "neutral",
             "title": "Sentimen Pelanggan Netral",
             "description": f"Sentimen pelanggan bervariasi ({positive:.0f}% positif, {negative:.0f}% negatif).",
             "priority": "MEDIUM",
+            "evidenceDomain": "sentiment",
         })
         raw_sentences.append(
             f"Sentimen pelanggan terhadap {product_name} bervariasi dengan "
@@ -153,6 +160,7 @@ def generate_structured_insights(
             "title": "Permintaan Produk Meningkat",
             "description": f"Permintaan diprediksi meningkat {growth:.0f}% dalam 7 hari ke depan.",
             "priority": "MEDIUM",
+            "evidenceDomain": "sales",
         })
         raw_sentences.append(
             f"Permintaan produk diprediksi meningkat sebesar {growth:.0f}% "
@@ -168,6 +176,7 @@ def generate_structured_insights(
             "title": "Permintaan Produk Menurun",
             "description": f"Permintaan diprediksi turun {abs(growth):.0f}% dalam 7 hari ke depan.",
             "priority": "HIGH",
+            "evidenceDomain": "sales",
         })
         raw_sentences.append(
             f"Permintaan produk diprediksi menurun sebesar {abs(growth):.0f}% "
@@ -183,6 +192,7 @@ def generate_structured_insights(
             "title": "Permintaan Produk Stabil",
             "description": "Permintaan produk cenderung stabil dalam 7 hari ke depan.",
             "priority": "LOW",
+            "evidenceDomain": "sales",
         })
         raw_sentences.append("Permintaan produk relatif stabil dalam periode mendatang.")
         recommendations.append(
@@ -190,22 +200,23 @@ def generate_structured_insights(
         )
 
     # ---- KELUHAN UTAMA (berdasarkan KATEGORI) ----
-    if category and category in CATEGORY_CONFIG:
+    if include_category and category and category in CATEGORY_CONFIG:
         cfg = CATEGORY_CONFIG[category]
-    else:
+    elif include_category:
         cfg = CATEGORY_CONFIG["lainnya"]  # fallback
 
-    # Tambahkan insight dan rekomendasi dari kategori
-    title = f"Keluhan Utama: {category.capitalize()}" if category else "Keluhan Utama"
-
-    insights.append({
-        "type": "warning",
-        "title": title,
-        "description": cfg["sentence"],
-        "priority": "HIGH" if category != "lainnya" else "MEDIUM",
-    })
-    raw_sentences.append(cfg["sentence"])
-    recommendations.append(cfg["rec"])
+    if include_category:
+        # Tambahkan insight dan rekomendasi dari kategori Review tervalidasi.
+        title = f"Keluhan Utama: {category.capitalize()}" if category else "Keluhan Utama"
+        insights.append({
+            "type": "warning",
+            "title": title,
+            "description": cfg["sentence"],
+            "priority": "HIGH" if category != "lainnya" else "MEDIUM",
+            "evidenceDomain": "review",
+        })
+        raw_sentences.append(cfg["sentence"])
+        recommendations.append(cfg["rec"])
 
     # ---- FALLBACK jika tidak ada insight sama sekali ----
     if not insights:

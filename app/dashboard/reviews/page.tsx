@@ -33,6 +33,7 @@ type ReviewsResponse = {
 type ProductSummary = {
   id: string;
   name: string;
+  datasetType?: "REVIEW" | "SALES" | "LEGACY_UNCLASSIFIED" | null;
 };
 
 const sentimentStyles: Record<string, { label: string; className: string }> = {
@@ -74,9 +75,12 @@ export default function ReviewsPage() {
           "/api/products",
           [],
         );
-        setProducts(productsRes);
+        const reviewProducts = productsRes.filter(
+          (item) => item.datasetType === "REVIEW",
+        );
+        setProducts(reviewProducts);
         const savedProductId = getSelectedProductId();
-        const initialProduct = productsRes.find((item) => item.id === savedProductId) ?? productsRes[0];
+        const initialProduct = reviewProducts.find((item) => item.id === savedProductId) ?? reviewProducts[0];
         if (initialProduct) setProductFilter(initialProduct.id);
       } catch (err) {
         console.error("Error loading data:", err);

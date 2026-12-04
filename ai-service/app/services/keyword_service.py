@@ -129,9 +129,15 @@ def update_keyword_summary(product_id: str):
     db = SessionLocal()
     try:
         product_row = db.execute(
-            text('SELECT name FROM "Product" WHERE id = :pid'),
+            text('''
+                SELECT p.name, d.type FROM "Product" p
+                JOIN "Dataset" d ON d.id=p."datasetId" AND d."ownerUserId"=p."userId"
+                WHERE p.id=:pid
+            '''),
             {"pid": product_id},
         ).fetchone()
+        if not product_row or product_row[1] != "REVIEW":
+            raise ValueError("Keyword summaries require a REVIEW dataset Product")
         current_product_tokens = set()
         if product_row and product_row[0]:
             current_product_tokens = set(
@@ -192,10 +198,12 @@ def update_keyword_summary(product_id: str):
 
         db.commit()
         print(f"🎯 Keluhan valid untuk {product_id}: {[w for w, _ in top_words]}")
+        return True
 
     except Exception as e:
         db.rollback()
         print(f"🔥 Error: {e}")
+        return False
     finally:
         db.close()
 
@@ -203,12 +211,30 @@ def update_keyword_summary(product_id: str):
 def update_all_products():
     db = SessionLocal()
     try:
-        product_ids = db.execute(text('SELECT id FROM "Product"')).fetchall()
+        product_ids = db.execute(text('''
+            SELECT p.id FROM "Product" p
+            JOIN "Dataset" d ON d.id=p."datasetId" AND d."ownerUserId"=p."userId"
+            WHERE d.type='REVIEW'
+        ''')).fetchall()
+        results = []
         for (pid,) in product_ids:
-            update_keyword_summary(pid)
-        print("✅ Semua produk telah diperbarui keyword summary-nya.")
+            try:
+                updated = update_keyword_summary(pid)
+                results.append({"product_id": pid, "status": "success" if updated else "failed"})
+            except Exception as e:
+                print(f"❌ Gagal memperbarui keyword untuk {pid}: {e}")
+                results.append({"product_id": pid, "status": "failed"})
+        failed = sum(result["status"] == "failed" for result in results)
+        print(f"✅ Keyword rebuild selesai: {len(results) - failed} berhasil, {failed} gagal.")
+        return {
+            "status": "partial" if failed else "success",
+            "updated": len(results) - failed,
+            "failed": failed,
+            "results": results,
+        }
     except Exception as e:
         print(f"❌ Error update_all_products: {e}")
+        return {"status": "error", "updated": 0, "failed": 0, "results": []}
     finally:
         db.close()
 

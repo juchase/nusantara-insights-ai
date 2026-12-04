@@ -15,6 +15,12 @@ export async function GET(
 
   const { productId } = await params;
 
+  const product = await prisma.product.findFirst({
+    where: { id: productId, userId: session.user.id, dataset: { type: "REVIEW" } },
+    select: { id: true },
+  });
+  if (!product) return NextResponse.json({ error: "Produk ulasan tidak ditemukan" }, { status: 404 });
+
   // GROUP BY Category & SUM count untuk hilangkan duplikasi
   const groupedKeywords = await prisma.keywordSummary.groupBy({
     by: ["category"],

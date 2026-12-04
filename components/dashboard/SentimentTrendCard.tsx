@@ -25,6 +25,11 @@ const TREND_CONFIG = {
     icon: <Info size={14} />,
     arrow: "—",
   },
+  unavailable: {
+    className: "bg-card text-muted",
+    icon: <Info size={14} />,
+    arrow: "—",
+  },
 };
 
 export default function SentimentTrendCard({
