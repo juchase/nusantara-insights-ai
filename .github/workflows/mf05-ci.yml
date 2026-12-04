@@ -1,0 +1,336 @@
+name: MF05 CI
+
+on:
+  pull_request:
+    branches:
+      - refactor/nusantarainsight
+  push:
+    branches:
+      - refactor/nusantarainsight
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mf05-unit:
+    name: MF05 unit tests (no database)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHON_DOTENV_DISABLED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test-only dependencies
+        run: python -m pip install --disable-pip-version-check pytest sqlalchemy
+
+      - name: Run MF05 guard and synchronization unit tests
+        working-directory: ai-service
+        run: >-
+          python -m pytest -q
+          tests/forecasting_v2/integration/test_mf05_database_target_guard.py
+          tests/forecasting_v2/integration/test_mf05_lifecycle_sync.py
+
+  mf05-lifecycle-postgres:
+    name: MF05 lifecycle integration (ephemeral PostgreSQL 18)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      PYTHON_DOTENV_DISABLED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Assert no repository dotenv files are present
+        shell: bash
+        run: |
+          for path in .env prisma/.env prisma/dev-baseline/.env ai-service/.env; do
+            if [[ -e "$path" ]]; then
+              echo "::error::Unexpected dotenv file at $path; refusing to run Prisma/Python CI steps."
+              exit 1
+            fi
+          done
+
+      - name: Install PostgreSQL 18 from PGDG
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ca-certificates curl gnupg
+          sudo install -d -m 0755 /usr/share/postgresql-common/pgdg
+          curl --fail --silent --show-error https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo gpg --dearmor --yes -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y postgresql-18 postgresql-client-18
+
+      - name: Configure loopback-only PostgreSQL 18 on port 5433
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo pg_conftool 18 main set listen_addresses "'127.0.0.1'"
+          sudo pg_conftool 18 main set port 5433
+
+          diagnose_startup_failure() {
+            echo "::error::PostgreSQL 18 main failed to start on loopback port 5433; collecting sanitized service diagnostics."
+            sudo systemctl status postgresql@18-main.service --no-pager || true
+            sudo journalctl -u postgresql@18-main.service -n 100 --no-pager || true
+            sudo pg_lsclusters || true
+            log_file=/var/log/postgresql/postgresql-18-main.log
+            if [[ -r "$log_file" ]]; then
+              echo "PostgreSQL startup log tail ($log_file):"
+              sudo tail -n 100 "$log_file" || true
+            else
+              echo "PostgreSQL startup log is not readable at the expected Debian cluster path."
+            fi
+          }
+
+          if sudo pg_lsclusters --no-header | grep -qE '^18[[:space:]]+main[[:space:]].*[[:space:]]online([[:space:]]|$)'; then
+            if sudo pg_ctlcluster 18 main restart; then
+              :
+            else
+              startup_status=$?
+              diagnose_startup_failure
+              exit "$startup_status"
+            fi
+          else
+            if sudo pg_ctlcluster 18 main start; then
+              :
+            else
+              startup_status=$?
+              diagnose_startup_failure
+              exit "$startup_status"
+            fi
+          fi
+
+          if sudo pg_isready --host=127.0.0.1 --port=5433; then
+            :
+          else
+            readiness_status=$?
+            diagnose_startup_failure
+            exit "$readiness_status"
+          fi
+
+      - name: Create disposable database and separated roles
+        id: bootstrap
+        shell: bash
+        run: |
+          set -euo pipefail
+          db_name=nusantarainsight_ai_mf05_pgtest_run1
+          test_password="$(openssl rand -hex 32)"
+          migrator_password="$(openssl rand -hex 32)"
+          echo "::add-mask::$test_password"
+          echo "::add-mask::$migrator_password"
+
+          {
+            printf "CREATE ROLE nusantara_mf05_pgtest LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '%s';\n" "$test_password"
+            printf "CREATE ROLE mf05_ci_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '%s';\n" "$migrator_password"
+            printf "CREATE DATABASE %s OWNER mf05_ci_migrator;\n" "$db_name"
+          } | sudo -u postgres psql --no-psqlrc --no-align --tuples-only --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres >/dev/null
+
+          test_url="postgresql://nusantara_mf05_pgtest:${test_password}@127.0.0.1:5433/${db_name}"
+          migration_url="postgresql://mf05_ci_migrator:${migrator_password}@127.0.0.1:5433/${db_name}"
+          {
+            printf 'MF05_TEST_DATABASE_URL=%s\n' "$test_url"
+            printf 'DATABASE_URL=%s\n' "$migration_url"
+          } >> "$GITHUB_ENV"
+          unset test_password migrator_password test_url migration_url
+
+      - name: Install Python integration-test dependencies
+        run: >-
+          python -m pip install --disable-pip-version-check
+          pytest sqlalchemy psycopg2-binary pandas "numpy<2" requests
+          "spacy==3.7.0" Sastrawi "python-dotenv>=1.0,<2"
+
+      - name: Verify resolved Python dependency consistency
+        run: python -m pip check
+
+      - name: Install locked Node dependencies for Prisma 5.22
+        run: npm ci
+
+      - name: Verify the selected development-baseline migration sequence
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t actual < <(find prisma/dev-baseline/migrations -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+          expected=(
+            20261204120000_initial
+            20261204121000_sql_invariants
+            20261204122000_mf05_sentiment_availability
+          )
+          if [[ "${actual[*]}" != "${expected[*]}" ]]; then
+            echo "::error::Development-baseline migration directories changed; review bootstrap order before running CI."
+            exit 1
+          fi
+
+      - name: Apply isolated development baseline only
+        run: ./node_modules/.bin/prisma migrate deploy --schema=prisma/dev-baseline/schema.prisma
+
+      - name: Grant minimum test-role privileges
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres \
+            --command='GRANT CONNECT ON DATABASE nusantarainsight_ai_mf05_pgtest_run1 TO nusantara_mf05_pgtest'
+          sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=nusantarainsight_ai_mf05_pgtest_run1 \
+            --command='GRANT USAGE ON SCHEMA public TO nusantara_mf05_pgtest; GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "User", "Dataset", "Product", "Review", "Sales", "Prediction", "ForecastModelSelection", "Insight", "KeywordSummary", "ProductMapping", "ProductMappingStatusEvent", "DatasetProcessingStage" TO nusantara_mf05_pgtest'
+          printf 'DATABASE_URL=%s\n' "$MF05_TEST_DATABASE_URL" >> "$GITHUB_ENV"
+
+      - name: Verify MF05 target guard and non-superuser identity
+        working-directory: ai-service
+        shell: bash
+        run: |
+          PYTHONPATH=tests/forecasting_v2/integration python - <<'PY'
+          import os
+
+          from sqlalchemy import create_engine, text
+
+          from mf05_database_target_guard import (
+              validate_mf05_server_identity,
+              validate_mf05_test_database_url,
+          )
+
+          target = validate_mf05_test_database_url(os.environ.get("MF05_TEST_DATABASE_URL"))
+          engine = create_engine(os.environ["MF05_TEST_DATABASE_URL"], hide_parameters=True)
+          try:
+              with engine.connect() as connection:
+                  identity = connection.execute(text("""
+                      SELECT host(inet_server_addr()) AS server_host,
+                             inet_server_port() AS server_port,
+                             current_database() AS database_name,
+                             current_user AS "current_user",
+                             (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS is_superuser
+                  """)).mappings().one()
+              validate_mf05_server_identity(identity, target)
+              if identity["is_superuser"]:
+                  raise RuntimeError("MF05 test role must not be a PostgreSQL superuser.")
+          finally:
+              engine.dispose()
+
+          print("MF05 PostgreSQL target verified; test role is non-superuser.")
+          PY
+
+      - name: Run only MF05 lifecycle PostgreSQL tests
+        working-directory: ai-service
+        run: >-
+          python -m pytest -q
+          tests/forecasting_v2/integration/test_insight_lifecycle_postgres.py
+
+  mf04-migration-postgres:
+    name: MF04 Prediction migration integration (ephemeral PostgreSQL 18)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHON_DOTENV_DISABLED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PostgreSQL 18 from PGDG
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ca-certificates curl gnupg
+          sudo install -d -m 0755 /usr/share/postgresql-common/pgdg
+          curl --fail --silent --show-error https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo gpg --dearmor --yes -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y postgresql-18 postgresql-client-18
+
+      - name: Configure loopback-only PostgreSQL 18 on port 5433
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo pg_conftool 18 main set listen_addresses "'127.0.0.1'"
+          sudo pg_conftool 18 main set port 5433
+          if sudo pg_lsclusters --no-header | grep -qE '^18[[:space:]]+main[[:space:]].*[[:space:]]online([[:space:]]|$)'; then
+            sudo pg_ctlcluster 18 main restart
+          else
+            sudo pg_ctlcluster 18 main start
+          fi
+          sudo pg_isready --host=127.0.0.1 --port=5433
+
+      - name: Create isolated MF04 role and disposable database
+        id: mf04-bootstrap
+        shell: bash
+        run: |
+          set -euo pipefail
+          db_name=nusantarainsight_ai_mf04_pgtest_run1
+          role_name=nusantara_mf04_pgtest
+          test_password="$(openssl rand -hex 32)"
+          echo "::add-mask::$test_password"
+
+          printf "CREATE ROLE %s LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '%s';\n" "$role_name" "$test_password" \
+            | sudo -u postgres psql --no-psqlrc --no-align --tuples-only --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres >/dev/null
+          printf 'role_created=true\n' >> "$GITHUB_OUTPUT"
+
+          printf "CREATE DATABASE %s OWNER postgres;\n" "$db_name" \
+            | sudo -u postgres psql --no-psqlrc --no-align --tuples-only --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres >/dev/null
+          printf 'database_created=true\n' >> "$GITHUB_OUTPUT"
+
+          # The cluster is job-local. Remove inherited PUBLIC CONNECT from
+          # system databases so the dedicated role is confined to its target.
+          sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres \
+            --command='REVOKE CONNECT ON DATABASE postgres FROM PUBLIC; REVOKE CONNECT ON DATABASE template1 FROM PUBLIC'
+          sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres \
+            --command="REVOKE CONNECT, TEMPORARY ON DATABASE ${db_name} FROM PUBLIC"
+          sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres \
+            --command="GRANT CONNECT, CREATE ON DATABASE ${db_name} TO ${role_name}"
+
+          test_url="postgresql://nusantara_mf04_pgtest:${test_password}@127.0.0.1:5433/${db_name}"
+          printf 'MF04_TEST_DATABASE_URL=%s\n' "$test_url" >> "$GITHUB_ENV"
+          unset test_password test_url
+
+      - name: Install minimal MF04 integration-test dependencies
+        run: python -m pip install --disable-pip-version-check pytest sqlalchemy psycopg2-binary
+
+      - name: Run MF04 disposable-target guard tests
+        working-directory: ai-service
+        run: >-
+          python -m pytest -q
+          tests/forecasting_v2/integration/test_mf04_database_target_guard.py
+
+      - name: Run MF04 Prediction migration PostgreSQL tests
+        working-directory: ai-service
+        run: >-
+          python -m pytest -q
+          tests/forecasting_v2/integration/test_prediction_frequency_migration_postgres.py
+
+      - name: Clean up only MF04 disposable database and role
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! sudo pg_isready --host=127.0.0.1 --port=5433 >/dev/null 2>&1; then
+            echo "MF04 PostgreSQL cluster is unavailable; ephemeral runner teardown will discard its resources."
+            exit 0
+          fi
+          if [[ "${{ steps.mf04-bootstrap.outputs.database_created }}" == "true" ]]; then
+            sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres \
+              --command='DROP DATABASE nusantarainsight_ai_mf04_pgtest_run1 WITH (FORCE)'
+          fi
+          if [[ "${{ steps.mf04-bootstrap.outputs.role_created }}" == "true" ]]; then
+            sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres \
+              --command='DROP ROLE nusantara_mf04_pgtest'
+          fi
