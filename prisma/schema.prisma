@@ -77,6 +77,31 @@ enum DatasetProcessingStageStatus {
   FAILED
 }
 
+enum DownstreamAttemptKind {
+  INITIAL
+  AUTOMATIC_RETRY
+  MANUAL_RETRY
+}
+
+enum DownstreamAttemptStatus {
+  RUNNING
+  SUCCEEDED
+  TRANSIENT_FAILED
+  PERMANENT_FAILED
+}
+
+enum NotificationOutboxEventType {
+  INSIGHT_COMPLETED
+  INSIGHT_HIGH_RISK
+}
+
+enum NotificationOutboxStatus {
+  PENDING
+  PROCESSING
+  DELIVERED
+  FAILED
+}
+
 model User {
   id            String    @id @default(uuid())
   email         String    @unique
@@ -99,6 +124,9 @@ model User {
   mappingEvents ProductMappingStatusEvent[]   @relation("MappingEventActor")
   legacyProductMigrations LegacyProductMigration[]
   processingStages DatasetProcessingStage[]   @relation("StageOwner")
+  notificationOutbox NotificationOutbox[] @relation("NotificationOutboxOwner")
+  manualStageRetryAttempts DatasetProcessingStageAttempt[] @relation("StageAttemptRequester")
+  manualOutboxRetryAttempts NotificationOutboxAttempt[] @relation("OutboxAttemptRequester")
   notification  Notification[]
   accounts      Account[]
   sessions      Session[]
@@ -268,31 +296,58 @@ model DatasetProcessingStage {
   frequency            ForecastFrequency?
   scope                InsightScope?
   mappingVersion       Int?
+  retryCycle           Int                           @default(1)
   inputFingerprint     String
   processorVersion     String
   attemptCount         Int                           @default(0)
-  maxAttempts          Int                           @default(3)
+  maxAttempts          Int                           @default(4)
   workerToken          String?
   leaseExpiresAt       DateTime?
   heartbeatAt          DateTime?
   startedAt            DateTime?
   completedAt          DateTime?
   errorCategory        String?                       @db.VarChar(100)
+  nextAttemptAt        DateTime?                     @default(now())
   outputRef            String?
   createdAt            DateTime                      @default(now())
   updatedAt            DateTime                      @updatedAt
 
-  owner          User              @relation("StageOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
-  uploadRun      DatasetUploadRun @relation("StageUploadRun", fields: [uploadRunId, triggerDatasetId, ownerUserId], references: [id, datasetId, ownerUserId], onDelete: Restrict)
-  subjectProduct Product          @relation("StageSubjectProduct", fields: [subjectProductId, subjectDatasetId, ownerUserId], references: [id, datasetId, userId], onDelete: Restrict)
-  subjectReview  Review?          @relation("StageSubjectReview", fields: [subjectReviewId], references: [id], onDelete: Restrict)
-  productMapping ProductMapping?  @relation("StageProductMapping", fields: [productMappingId, ownerUserId], references: [id, ownerUserId], onDelete: Restrict)
+  owner          User              @relation("StageOwner", fields: [ownerUserId], references: [id], onDelete: Restrict, map: "Stage_owner_fkey")
+  uploadRun      DatasetUploadRun @relation("StageUploadRun", fields: [uploadRunId, triggerDatasetId, ownerUserId], references: [id, datasetId, ownerUserId], onDelete: Restrict, map: "Stage_upload_run_context_fkey")
+  subjectProduct Product          @relation("StageSubjectProduct", fields: [subjectProductId, subjectDatasetId, ownerUserId], references: [id, datasetId, userId], onDelete: Restrict, map: "Stage_subject_product_owner_fkey")
+  subjectReview  Review?          @relation("StageSubjectReview", fields: [subjectReviewId, subjectProductId], references: [id, productId], onDelete: Restrict, map: "Stage_subject_review_product_fkey")
+  productMapping ProductMapping?  @relation("StageProductMapping", fields: [productMappingId, subjectProductId, subjectDatasetId, ownerUserId], references: [id, salesProductId, salesDatasetId, ownerUserId], onDelete: Restrict, map: "Stage_product_mapping_sales_context_fkey")
+  attempts       DatasetProcessingStageAttempt[]
 
   @@index([ownerUserId, status, createdAt], map: "DatasetProcessingStage_owner_status_created_idx")
   @@index([status, leaseExpiresAt], map: "DatasetProcessingStage_status_lease_idx")
+  @@index([status, nextAttemptAt, createdAt], map: "DatasetProcessingStage_status_next_attempt_created_idx")
   @@index([uploadRunId, stageType, status], map: "DatasetProcessingStage_run_type_status_idx")
+  @@index([ownerUserId, uploadRunId, status], map: "DatasetProcessingStage_owner_run_status_idx")
   @@index([subjectProductId, stageType, frequency], map: "DatasetProcessingStage_product_type_frequency_idx")
   @@index([productMappingId, stageType, frequency], map: "DatasetProcessingStage_mapping_type_frequency_idx")
+}
+
+model DatasetProcessingStageAttempt {
+  id                  String                 @id @default(uuid())
+  stageId             String
+  retryCycle          Int
+  attemptNumber       Int
+  attemptKind         DownstreamAttemptKind
+  status              DownstreamAttemptStatus @default(RUNNING)
+  workerToken         String
+  terminal            Boolean                @default(false)
+  requestedByUserId   String?
+  requestedByUserRef String?
+  startedAt           DateTime               @default(now())
+  finishedAt          DateTime?
+  errorCategory       String?                @db.VarChar(100)
+
+  stage           DatasetProcessingStage @relation(fields: [stageId], references: [id], onDelete: Restrict, map: "StageAttempt_stage_fkey")
+  requestedByUser User?                   @relation("StageAttemptRequester", fields: [requestedByUserRef], references: [id], onDelete: SetNull, map: "StageAttempt_requester_fkey")
+
+  @@unique([stageId, retryCycle, attemptNumber], map: "DatasetProcessingStageAttempt_cycle_number_key")
+  @@index([stageId, retryCycle, startedAt], map: "DatasetProcessingStageAttempt_cycle_started_idx")
 }
 
 model ProductMapping {
@@ -322,6 +377,7 @@ model ProductMapping {
   processingStages DatasetProcessingStage[] @relation("StageProductMapping")
 
   @@unique([id, ownerUserId], map: "ProductMapping_id_owner_key")
+  @@unique([id, salesProductId, salesDatasetId, ownerUserId], map: "ProductMapping_stage_sales_context_key")
   @@index([ownerUserId, status], map: "ProductMapping_owner_status_idx")
   @@index([reviewDatasetId, salesDatasetId, status], map: "ProductMapping_dataset_pair_status_idx")
 }
@@ -376,7 +432,8 @@ model Review {
 
   product Product @relation(fields: [productId], references: [id])
   processingStages DatasetProcessingStage[] @relation("StageSubjectReview")
-  
+
+  @@unique([id, productId], map: "Review_id_productId_key")
   @@unique([productId, reviewText, reviewDate])
 }
 
@@ -445,7 +502,9 @@ model Insight {
   id         String  @id @default(uuid())
   generationKey String?
   productId  String
-  product    Product @relation(fields: [productId], references: [id])
+  ownerUserId String
+  product    Product @relation(fields: [productId, ownerUserId], references: [id, userId], onDelete: Restrict, onUpdate: Cascade, map: "Insight_product_owner_fkey")
+  notificationOutboxEvents NotificationOutbox[] @relation("OutboxInsight")
 
   scope InsightScope @default(SALES_ONLY)
   productMappingId String?
@@ -489,6 +548,7 @@ model Insight {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  @@unique([id, ownerUserId], map: "Insight_id_ownerUserId_key")
   @@index([productId])
   @@index([productId, isActive, createdAt], map: "Insight_product_active_created_idx")
   @@index([productMappingId, mappingVersion], map: "Insight_mapping_version_idx")
@@ -525,4 +585,58 @@ model Notification {
   read        Boolean  @default(false)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+}
+
+model NotificationOutbox {
+  id            String                      @id @default(uuid())
+  /// Stable Insight keys: mf02:insight:<id>:completion:v1 and mf02:insight:<id>:high-risk:v1.
+  eventKey      String                      @unique(map: "NotificationOutbox_eventKey_key")
+  insightId     String
+  eventType     NotificationOutboxEventType
+  ownerUserId   String
+  payload       Json                        @db.JsonB
+  status        NotificationOutboxStatus    @default(PENDING)
+  retryCycle    Int                         @default(1)
+  attemptCount  Int                         @default(0)
+  maxAttempts   Int                         @default(4)
+  nextAttemptAt DateTime?                   @default(now())
+  workerToken   String?
+  leaseExpiresAt DateTime?
+  heartbeatAt   DateTime?
+  startedAt     DateTime?
+  deliveredAt   DateTime?
+  errorCategory String?                     @db.VarChar(100)
+  createdAt     DateTime                    @default(now())
+  updatedAt     DateTime                    @updatedAt
+
+  insight  Insight                      @relation("OutboxInsight", fields: [insightId, ownerUserId], references: [id, ownerUserId], onDelete: Restrict, onUpdate: Cascade, map: "NotificationOutbox_insight_owner_fkey")
+  owner    User                         @relation("NotificationOutboxOwner", fields: [ownerUserId], references: [id], onDelete: Cascade, map: "NotificationOutbox_owner_fkey")
+  attempts NotificationOutboxAttempt[]
+
+  @@unique([insightId, eventType], map: "NotificationOutbox_insight_event_key")
+  @@index([status, nextAttemptAt, createdAt], map: "NotificationOutbox_status_next_attempt_created_idx")
+  @@index([status, leaseExpiresAt], map: "NotificationOutbox_status_lease_idx")
+  @@index([ownerUserId, status, createdAt], map: "NotificationOutbox_owner_status_created_idx")
+}
+
+model NotificationOutboxAttempt {
+  id                  String                 @id @default(uuid())
+  outboxId            String
+  retryCycle          Int
+  attemptNumber       Int
+  attemptKind         DownstreamAttemptKind
+  status              DownstreamAttemptStatus @default(RUNNING)
+  workerToken         String
+  terminal            Boolean                @default(false)
+  requestedByUserId   String?
+  requestedByUserRef String?
+  startedAt           DateTime               @default(now())
+  finishedAt          DateTime?
+  errorCategory       String?                @db.VarChar(100)
+
+  outbox          NotificationOutbox @relation(fields: [outboxId], references: [id], onDelete: Cascade, map: "NotificationOutboxAttempt_outbox_fkey")
+  requestedByUser User?               @relation("OutboxAttemptRequester", fields: [requestedByUserRef], references: [id], onDelete: SetNull, map: "OutboxAttempt_requester_fkey")
+
+  @@unique([outboxId, retryCycle, attemptNumber], map: "NotificationOutboxAttempt_cycle_number_key")
+  @@index([outboxId, retryCycle, startedAt], map: "NotificationOutboxAttempt_cycle_started_idx")
 }
