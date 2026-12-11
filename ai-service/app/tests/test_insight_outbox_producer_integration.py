@@ -143,12 +143,17 @@ class InsightOutboxProducerPostgreSQLTests(unittest.TestCase):
                 connect_args={"options": "-c search_path=public"},
             )
             with cls.engine.connect() as connection:
-                identity = connection.execute(text('''
+                identity = dict(connection.execute(text('''
                     SELECT current_database() AS database, current_user AS role,
                            host(inet_server_addr()) AS server_address, inet_server_port() AS port,
                            current_schema() AS schema,
                            current_setting('server_version_num')::integer AS server_version_num
-                ''')).mappings().one()
+                ''')).mappings().one())
+
+            # host is the DATABASE_URL endpoint; server_address is the
+            # PostgreSQL server address observed from the active connection.
+            identity["host"] = urlsplit(database_url).hostname
+
             if any(identity[key] != EXPECTED[key] for key in EXPECTED):
                 raise RuntimeError("Connected PostgreSQL identity is not the approved MF-02 test target")
             from sqlalchemy.orm import sessionmaker
