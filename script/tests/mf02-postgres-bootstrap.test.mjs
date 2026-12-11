@@ -79,6 +79,18 @@ test("cluster assertions use postgres while pg_default_acl is checked in the tar
   });
 });
 
+test("migrated type ACLs are diagnosed and normalized before strict runtime preflight", () => {
+  const migrate = workflow.indexOf("prisma migrate deploy");
+  const provision = workflow.indexOf("Provision runtime DML allowlist");
+  const preflight = workflow.indexOf("Run strict two-client runtime preflight");
+  assert.ok(migrate >= 0 && provision > migrate && preflight > provision);
+  const diagnostic = runtimeProvision.indexOf("SELECT t.typname,");
+  const sourceGate = runtimeProvision.indexOf("DO $mf02_verify_public_type_usage_source$");
+  const cleanup = runtimeProvision.indexOf("DO $mf02_revoke_public_type_usage$");
+  const typeAssertion = runtimeProvision.indexOf("MF-02 runtime type privilege set is invalid");
+  assert.ok(diagnostic >= 0 && sourceGate > diagnostic && cleanup > sourceGate && typeAssertion > cleanup);
+});
+
 test("workflow service IP is a separate exact server-identity value while client URL remains fixed", () => {
   assert.match(workflow, /--filter 'ancestor=postgres:18\.2'/);
   assert.match(workflow, /MF02_POSTGRES_SERVER_ADDRESS=%s/);

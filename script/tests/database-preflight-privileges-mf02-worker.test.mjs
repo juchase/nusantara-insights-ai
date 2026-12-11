@@ -251,6 +251,24 @@ test("PUBLIC or another grant source cannot add an effective table privilege", (
   return rejected(snapshot, /unexpected effective table privilege: Product\.TRUNCATE/);
 });
 
+test("composite _prisma_migrations row type PUBLIC USAGE is removed without enabling table access", async (t) => {
+  await t.test("pre-cleanup effective PUBLIC USAGE is rejected", async () => {
+    const snapshot = makeSnapshot();
+    snapshot.types.push({ type_name: "_prisma_migrations", owner_name: target.migrationRole, type_kind: "c", can_use: true });
+    snapshot.acls.push({ object_type: "type", object_name: "_prisma_migrations", owner_name: target.migrationRole,
+      grantee_name: "PUBLIC", grantor_name: target.migrationRole, privilege_type: "USAGE", is_grantable: false });
+    await rejected(snapshot, /unexpected effective type USAGE: _prisma_migrations/);
+  });
+
+  await t.test("post-cleanup row type remains inaccessible and all migration-table DML remains denied", async () => {
+    const snapshot = makeSnapshot();
+    snapshot.types.push({ type_name: "_prisma_migrations", owner_name: target.migrationRole, type_kind: "c", can_use: false });
+    assert.ok(snapshot.relations.filter((row) => row.table_name === "_prisma_migrations").every((row) => row.allowed === false));
+    assert.ok(snapshot.columns.filter((row) => row.table_name === "_prisma_migrations").every((row) => row.allowed === false));
+    assert.equal((await verifyWorkerDatabasePreflight(fakeAdapter(snapshot), target)).status, "PASS");
+  });
+});
+
 test("runtime role has no effective or direct access to Prisma migration history", async (t) => {
   const clean = makeSnapshot();
   assert.equal((await verifyWorkerDatabasePreflight(fakeAdapter(clean), target)).status, "PASS");

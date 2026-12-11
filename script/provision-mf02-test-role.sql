@@ -186,6 +186,77 @@ GRANT USAGE ON TYPE
   public."NotificationOutboxStatus"
 TO nusantara_mf02_test;
 
+-- Record the pre-remediation source of effective type USAGE. NULL typacl uses
+-- PostgreSQL's built-in type ACL, so aclexplode exposes the default PUBLIC row.
+SELECT t.typname,
+       pg_get_userbyid(t.typowner) AS type_owner,
+       t.typacl AS raw_typacl,
+       EXISTS (
+         SELECT 1 FROM aclexplode(COALESCE(t.typacl, acldefault('T', t.typowner))) x
+         WHERE x.grantee = 0 AND x.privilege_type = 'USAGE'
+       ) AS public_acl_usage,
+       EXISTS (
+         SELECT 1 FROM aclexplode(COALESCE(t.typacl, acldefault('T', t.typowner))) x
+         WHERE x.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'nusantara_mf02_test')
+           AND x.privilege_type = 'USAGE'
+       ) AS runtime_direct_acl_usage,
+       has_type_privilege('nusantara_mf02_test', t.oid, 'USAGE') AS runtime_effective_usage
+FROM pg_type t
+JOIN pg_namespace n ON n.oid = t.typnamespace
+WHERE n.nspname = 'public' AND t.typtype <> 'p'
+ORDER BY t.typname;
+
+-- Prove that every unexpected effective type privilege is attributable to
+-- PUBLIC before changing any ACL. Direct runtime grants or another source fail
+-- closed instead of being masked by the PUBLIC cleanup below.
+DO $mf02_verify_public_type_usage_source$
+DECLARE
+  allowed_types text[] := ARRAY[
+    'DatasetType', 'DatasetStatus', 'DatasetUploadRunStatus', 'DatasetProcessingStageType',
+    'DatasetProcessingStageStatus', 'DownstreamAttemptKind', 'DownstreamAttemptStatus',
+    'InsightScope', 'NotificationOutboxEventType', 'NotificationOutboxStatus'
+  ];
+BEGIN
+  IF EXISTS (
+    SELECT 1
+    FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+    WHERE n.nspname = 'public' AND t.typtype <> 'p'
+      AND NOT (t.typname = ANY(allowed_types))
+      AND has_type_privilege('nusantara_mf02_test', t.oid, 'USAGE')
+      AND (
+        NOT EXISTS (
+          SELECT 1 FROM aclexplode(COALESCE(t.typacl, acldefault('T', t.typowner))) x
+          WHERE x.grantee = 0 AND x.privilege_type = 'USAGE'
+        )
+        OR EXISTS (
+          SELECT 1 FROM aclexplode(COALESCE(t.typacl, acldefault('T', t.typowner))) x
+          WHERE x.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'nusantara_mf02_test')
+            AND x.privilege_type = 'USAGE'
+        )
+      )
+  ) THEN
+    RAISE EXCEPTION 'MF-02 unexpected type USAGE is not sourced exclusively from PUBLIC';
+  END IF;
+END
+$mf02_verify_public_type_usage_source$;
+
+-- Types are database-local. This script has already fail-closed on the exact
+-- disposable target above. Remove only PUBLIC type USAGE in public; the
+-- explicit runtime grants for the ten approved MF-02 enums remain in place.
+DO $mf02_revoke_public_type_usage$
+DECLARE
+  item record;
+BEGIN
+  FOR item IN
+    SELECT t.typname
+    FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
+    WHERE n.nspname = 'public' AND t.typtype <> 'p'
+  LOOP
+    EXECUTE format('REVOKE USAGE ON TYPE %I.%I FROM PUBLIC', 'public', item.typname);
+  END LOOP;
+END
+$mf02_revoke_public_type_usage$;
+
 -- Fail and roll back if default PUBLIC grants or prior ACLs leave the runtime
 -- role with effective access outside this single target database. This script
 -- intentionally does not revoke privileges globally or alter other databases.
