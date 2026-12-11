@@ -128,13 +128,21 @@ test("dynamic server address override is GitHub-only and cannot retarget the cli
   assert.doesNotMatch(invalidAddress.stderr, /postgresql:\/\/|password|secret/i);
 });
 
-test("trigger proof exercises valid and rejected runtime DML in a rollback-only transaction without EXECUTE", () => {
+test("trigger proof distinguishes valid DML and catches only P0001 under rollback without EXECUTE", () => {
   assert.match(triggerProof, /current_user IS DISTINCT FROM 'nusantara_mf02_test'/);
   assert.match(triggerProof, /has_function_privilege\(current_user, 'public\.mf02_retry_actor_guard\(\)', 'EXECUTE'\)/);
+  const validDml = triggerProof.indexOf("-- Valid DML invokes the trigger and must succeed");
+  const invalidDml = triggerProof.indexOf("DO $mf02_expect_invalid_retry$");
+  assert.ok(validDml >= 0 && invalidDml > validDml, "valid attempt must precede the invalid manual retry");
   assert.match(triggerProof, /'INITIAL', 'mf02-trigger-proof-worker'/);
   assert.match(triggerProof, /'MANUAL_RETRY', 'mf02-trigger-proof-worker'/);
-  assert.match(triggerProof, /MF02_EXPECTED_TRIGGER_REJECTION SQLSTATE=:SQLSTATE/);
-  assert.match(triggerProof, /ROLLBACK;\s*$/);
+  assert.match(triggerProof, /GET STACKED DIAGNOSTICS observed_sqlstate = RETURNED_SQLSTATE/);
+  assert.match(triggerProof, /IF observed_sqlstate <> 'P0001' THEN\s+RAISE;\s+END IF;/);
+  assert.match(triggerProof, /RAISE NOTICE 'MF02_EXPECTED_TRIGGER_REJECTION %', observed_sqlstate/);
+  assert.match(triggerProof, /IF observed_sqlstate IS NULL THEN\s+RAISE EXCEPTION 'MF02_TRIGGER_GUARD_DID_NOT_REJECT_INVALID_DML'/);
+  assert.match(workflow, /grep -q 'MF02_EXPECTED_TRIGGER_REJECTION P0001'/);
+  assert.match(triggerProof, /BEGIN;[\s\S]*DO \$mf02_expect_invalid_retry\$[\s\S]*ROLLBACK;\s*$/);
+  assert.doesNotMatch(triggerProof, /ON_ERROR_STOP off|\\if :ERROR/);
   assert.doesNotMatch(triggerProof, /^\s*GRANT\b/im);
 });
 

@@ -56,26 +56,32 @@ INSERT INTO public."DatasetProcessingStageAttempt" (
   '00000000-0000-4000-8000-000000000005', 1, 1, 'INITIAL', 'mf02-trigger-proof-worker'
 );
 
-SAVEPOINT invalid_trigger_case;
-\set VERBOSITY verbose
-\set ON_ERROR_STOP off
 -- The guard's P0001 must happen before the equivalent table CHECK violation.
-INSERT INTO public."DatasetProcessingStageAttempt" (
-  id, "stageId", "retryCycle", "attemptNumber", "attemptKind", "workerToken"
-) VALUES (
-  '00000000-0000-4000-8000-000000000007',
-  '00000000-0000-4000-8000-000000000005', 2, 1, 'MANUAL_RETRY', 'mf02-trigger-proof-worker'
-);
-\if :ERROR
-\echo MF02_EXPECTED_TRIGGER_REJECTION SQLSTATE=:SQLSTATE
-ROLLBACK TO SAVEPOINT invalid_trigger_case;
-\else
-\set ON_ERROR_STOP on
-\echo MF02_TRIGGER_GUARD_DID_NOT_REJECT_INVALID_DML
-\quit 1
-\endif
-\set ON_ERROR_STOP on
-RELEASE SAVEPOINT invalid_trigger_case;
+-- Catch only that exact SQLSTATE in a nested PL/pgSQL subtransaction. Any other
+-- insert error is re-raised; a successful invalid insert raises its own error.
+DO $mf02_expect_invalid_retry$
+DECLARE
+  observed_sqlstate text;
+BEGIN
+  BEGIN
+    INSERT INTO public."DatasetProcessingStageAttempt" (
+      id, "stageId", "retryCycle", "attemptNumber", "attemptKind", "workerToken"
+    ) VALUES (
+      '00000000-0000-4000-8000-000000000007',
+      '00000000-0000-4000-8000-000000000005', 2, 1, 'MANUAL_RETRY', 'mf02-trigger-proof-worker'
+    );
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS observed_sqlstate = RETURNED_SQLSTATE;
+    IF observed_sqlstate <> 'P0001' THEN
+      RAISE;
+    END IF;
+    RAISE NOTICE 'MF02_EXPECTED_TRIGGER_REJECTION %', observed_sqlstate;
+  END;
+  IF observed_sqlstate IS NULL THEN
+    RAISE EXCEPTION 'MF02_TRIGGER_GUARD_DID_NOT_REJECT_INVALID_DML';
+  END IF;
+END
+$mf02_expect_invalid_retry$;
 
 DO $$
 BEGIN
