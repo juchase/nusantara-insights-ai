@@ -115,6 +115,9 @@ test("complete worker target privilege snapshot passes through catalog adapter",
   assert.match(seen.find(({ name }) => name === "migrationFunctionDefaults").sql, /defaclnamespace\s*=\s*0/);
   assert.match(seen.find(({ name }) => name === "types").sql, /t\.typelem\s*=\s*0/,
     "the privilege inventory checks element types, not generated array types");
+  assert.match(seen.find(({ name }) => name === "acls").sql,
+    /acldefault\(CASE WHEN c\.relkind = 'S' THEN 's'::"char" ELSE 'r'::"char" END, c\.relowner\)/,
+    "ACL inventory casts relation default ACL kind to PostgreSQL internal char");
   assert.match(seen.find(({ name }) => name === "acls").sql, /t\.typelem\s*=\s*0/,
     "ACL inventory excludes array types whose ACLs are controlled by the element");
   assert.match(seen.find(({ name }) => name === "migrationFunctionDefaults").sql, /defaclobjtype\s*=\s*'f'/);
