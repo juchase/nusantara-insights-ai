@@ -109,7 +109,7 @@ class KeywordStageWriteFencingPostgreSQLTests(unittest.TestCase):
             with cls.engine.connect() as connection:
                 identity = connection.execute(text('''
                     SELECT current_database() AS database, current_user AS role,
-                           host(inet_server_addr()) AS server_address, inet_server_port() AS port,
+                           host(inet_server_addr()) AS host, inet_server_port() AS port,
                            current_schema() AS schema,
                            current_setting('server_version_num')::integer AS server_version_num
                 ''')).mappings().one()
