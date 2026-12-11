@@ -503,17 +503,23 @@ test("pg_database_owner is accepted only for public when the database owner is a
     return rejected(snapshot, /pg_database_owner is only allowed for the public schema/);
   });
 
-  await t.test("public schema pg_database_owner passes the ACL owner gate with compliant ACL rows", async () => {
+  await t.test("public schema pg_database_owner ownership and grantor are accepted for runtime USAGE", async () => {
     const snapshot = makeSnapshot();
     snapshot.schemas[0].owner_name = "pg_database_owner";
     snapshot.databases[0].owner_name = "juchase";
     snapshot.acls.push(
       { object_type: "schema", object_name: "public", owner_name: "pg_database_owner", grantee_name: "pg_database_owner", grantor_name: "pg_database_owner", privilege_type: "USAGE", is_grantable: false },
-      { object_type: "schema", object_name: "public", owner_name: "pg_database_owner", grantee_name: target.role, grantor_name: "juchase", privilege_type: "USAGE", is_grantable: false },
+      { object_type: "schema", object_name: "public", owner_name: "pg_database_owner", grantee_name: target.role, grantor_name: "pg_database_owner", privilege_type: "USAGE", is_grantable: false },
     );
     const result = await verifyWorkerDatabasePreflight(fakeAdapter(snapshot), target);
     assert.equal(result.status, "PASS");
     assert.equal(result.checkedAclEntries, 2);
+  });
+
+  await t.test("pg_database_owner grantor is not accepted for non-public ACL objects", () => {
+    const snapshot = makeSnapshot();
+    snapshot.acls.push({ object_type: "relation", object_name: "Dataset", owner_name: "juchase", grantee_name: target.role, grantor_name: "pg_database_owner", privilege_type: "SELECT", is_grantable: false });
+    return rejected(snapshot, /runtime ACL grantor is outside the explicit object-owner allowlist/);
   });
 
   await t.test("pg_database_owner is not accepted for ACL objects other than public schema", async (t) => {
