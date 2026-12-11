@@ -45,7 +45,10 @@ def _parse_database_url(raw_url):
     # option. Validate it above, then remove it only from this SQLAlchemy URL.
     normalized_query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
                         if key.lower() != "schema"]
-    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(normalized_query), parsed.fragment))
+    # Select the driver already installed by requirements.txt. This avoids
+    # SQLAlchemy resolving postgresql:// to an unavailable psycopg (v3) driver.
+    driver_scheme = "postgresql+psycopg2" if parsed.scheme in ("postgres", "postgresql") else parsed.scheme
+    return urlunsplit((driver_scheme, parsed.netloc, parsed.path, urlencode(normalized_query), parsed.fragment))
 
 
 class DatabaseUrlNormalizationTests(unittest.TestCase):
@@ -55,16 +58,18 @@ class DatabaseUrlNormalizationTests(unittest.TestCase):
 
         normalized = _parse_database_url(url)
 
+        self.assertEqual(urlsplit(normalized).scheme, "postgresql+psycopg2")
         self.assertEqual(urlsplit(normalized).query, "connect_timeout=5")
         self.assertNotIn("schema", dict(parse_qsl(urlsplit(normalized).query)))
 
-    def test_url_without_schema_parameter_is_accepted_and_unchanged(self):
+    def test_url_without_schema_parameter_keeps_query_and_selects_declared_driver(self):
         url = (f"postgresql://{EXPECTED['role']}:secret@{EXPECTED['host']}:{EXPECTED['port']}/"
                f"{EXPECTED['database']}?connect_timeout=5")
 
         normalized = _parse_database_url(url)
 
-        self.assertEqual(normalized, url)
+        self.assertEqual(urlsplit(normalized).scheme, "postgresql+psycopg2")
+        self.assertEqual(urlsplit(normalized).query, "connect_timeout=5")
 
 
 def _fixture_manifest(ids):
