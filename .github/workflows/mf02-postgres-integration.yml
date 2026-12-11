@@ -1,0 +1,220 @@
+name: MF-02 PostgreSQL 18.2 disposable E2E
+
+on:
+  pull_request:
+    branches:
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mf02-postgres-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mf02-postgres-e2e:
+    name: MF-02 PostgreSQL E2E (disposable)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      PYTHON_DOTENV_DISABLED: "1"
+      MF02_E2E_REPORT_DIR: mf02-e2e-report
+    services:
+      postgres:
+        image: postgres:18.2
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - name: Checkout authorized ref
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install locked Node dependencies and Prisma client
+        run: npm ci
+
+      - name: Install Python test dependencies
+        run: python -m pip install --disable-pip-version-check -r ai-service/requirements.txt
+
+      - name: Initialize sanitized report
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$MF02_E2E_REPORT_DIR"
+          cat > "$MF02_E2E_REPORT_DIR/summary.md" <<'EOF'
+          # MF-02 PostgreSQL 18.2 disposable E2E
+
+          Initial status: RUNNING. This artifact contains only sanitized status and counts.
+          EOF
+
+      - name: Run DB-free MF-02 regressions
+        run: >-
+          node --test --test-reporter=spec
+          script/tests/database-preflight-privileges-mf02-worker.test.mjs
+          script/tests/database-preflight-membership.test.mjs
+          script/tests/database-preflight-entrypoint.test.mjs
+          script/tests/database-preflight-flow.test.mjs
+          script/tests/mf02-target-contract.test.mjs
+          script/tests/mf02-provision-ownership-guard.test.cjs
+          script/tests/mf02-provisioning-script.test.mjs
+          script/tests/mf02-test-safety.test.mjs
+          script/tests/mf02-postgres-bootstrap.test.mjs
+
+      - name: Run DB-free MF-02 Python unit tests
+        env:
+          DATABASE_URL: postgresql://mf02_unit:unused@127.0.0.1:1/mf02_unit
+        shell: bash
+        working-directory: ai-service
+        run: |
+          set -euo pipefail
+          python -B -m unittest -v \
+            app.tests.test_notification_outbox_dispatcher \
+            app.tests.test_notification_outbox_materializer \
+            app.tests.test_keyword_bulk_rebuild \
+            app.tests.test_keyword_stage_write_fencing_integration \
+            app.tests.test_insight_outbox_producer_integration \
+            app.tests.test_notification_outbox_dispatcher_integration \
+            app.tests.test_notification_outbox_materializer_integration
+
+      - name: Identify and verify the PostgreSQL service endpoint
+        id: pg-target
+        shell: bash
+        run: |
+          set -euo pipefail
+          ids="$(docker ps --filter 'ancestor=postgres:18.2' --format '{{.ID}}')"
+          [[ "$(printf '%s\n' "$ids" | sed '/^$/d' | wc -l)" -eq 1 ]] || {
+            echo 'Expected exactly one PostgreSQL 18.2 service container.' >&2
+            exit 1
+          }
+          container_id="$ids"
+          server_address="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{"\n"}}{{end}}' "$container_id" | sed -n '/./{p;q;}')"
+          [[ "$server_address" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || {
+            echo 'PostgreSQL service address is not a valid IPv4 address.' >&2
+            exit 1
+          }
+          version="$(docker exec "$container_id" psql --no-psqlrc --no-align --tuples-only \
+            --host="$server_address" --port=5432 --username=postgres --dbname=postgres \
+            --command="SELECT current_setting('server_version_num')::integer")"
+          [[ "$version" == "180002" ]] || {
+            echo 'PostgreSQL server_version_num is not 180002.' >&2
+            exit 1
+          }
+          printf 'MF02_POSTGRES_SERVER_ADDRESS=%s\n' "$server_address" >> "$GITHUB_ENV"
+          printf 'MF02_POSTGRES_CONTAINER_ID=%s\n' "$container_id" >> "$GITHUB_ENV"
+          printf 'MF02_MIGRATOR_DATABASE_URL=postgresql://nusantara_mf02_migrator@127.0.0.1:5432/nusantarainsight_ai_test?schema=public\n' >> "$GITHUB_ENV"
+          printf 'MF02_RUNTIME_DATABASE_URL=postgresql://nusantara_mf02_test@127.0.0.1:5432/nusantarainsight_ai_test?schema=public\n' >> "$GITHUB_ENV"
+          printf '\nPostgreSQL server_version_num: %s\nTarget: 127.0.0.1:5432/nusantarainsight_ai_test, schema public\n' \
+            "$version" >> "$MF02_E2E_REPORT_DIR/summary.md"
+          printf 'PostgreSQL version verified: %s\n' "$version"
+
+      - name: Bootstrap disposable roles and strict cluster ACLs
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec -i "$MF02_POSTGRES_CONTAINER_ID" psql --no-psqlrc --set=ON_ERROR_STOP=1 \
+            --set=mf02_server_address="$MF02_POSTGRES_SERVER_ADDRESS" \
+            --host="$MF02_POSTGRES_SERVER_ADDRESS" --port=5432 --username=postgres --dbname=postgres \
+            < script/bootstrap-mf02-disposable-postgres.sql
+
+      - name: Apply the full Prisma migration chain as the non-owner migrator
+        shell: bash
+        run: |
+          set -euo pipefail
+          DATABASE_URL="$MF02_MIGRATOR_DATABASE_URL" ./node_modules/.bin/prisma migrate deploy --schema=prisma/schema.prisma
+          DATABASE_URL="$MF02_MIGRATOR_DATABASE_URL" ./node_modules/.bin/prisma migrate status --schema=prisma/schema.prisma
+
+      - name: Provision runtime DML allowlist
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec -i "$MF02_POSTGRES_CONTAINER_ID" psql --no-psqlrc --set=ON_ERROR_STOP=1 \
+            --set=mf02_server_address="$MF02_POSTGRES_SERVER_ADDRESS" \
+            --host="$MF02_POSTGRES_SERVER_ADDRESS" --port=5432 --username=postgres \
+            --dbname=nusantarainsight_ai_test < script/provision-mf02-test-role.sql
+
+      - name: Run strict two-client runtime preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          DATABASE_URL="$MF02_RUNTIME_DATABASE_URL" node script/tests/run-mf02-postgresql-preflight.mjs
+
+      - name: Prove trigger DML under runtime role without function EXECUTE
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          if docker exec -i "$MF02_POSTGRES_CONTAINER_ID" psql --no-psqlrc --set=ON_ERROR_STOP=1 \
+            --set=VERBOSITY=verbose --set=mf02_server_address="$MF02_POSTGRES_SERVER_ADDRESS" \
+            --host="$MF02_POSTGRES_SERVER_ADDRESS" --port=5432 --username=nusantara_mf02_test \
+            --dbname=nusantarainsight_ai_test < script/tests/mf02-trigger-dml-proof.sql > "$log" 2>&1; then
+            if ! grep -q 'MF02_EXPECTED_TRIGGER_REJECTION P0001' "$log"; then
+              rm -f "$log"
+              echo 'Expected trigger SQLSTATE P0001 was not observed.' >&2
+              exit 1
+            fi
+          else
+            rm -f "$log"
+            echo 'Runtime trigger DML proof failed; details withheld from the workflow log.' >&2
+            exit 1
+          fi
+          rm -f "$log"
+          echo 'Valid trigger DML succeeded and invalid requester DML was rejected by the trigger while runtime EXECUTE remained false.'
+
+      - name: Run the seven PostgreSQL integration suites serially
+        shell: bash
+        run: bash script/run-mf02-postgres-e2e-suites.sh
+
+      - name: Repeat strict runtime preflight after all suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          DATABASE_URL="$MF02_RUNTIME_DATABASE_URL" node script/tests/run-mf02-postgresql-preflight.mjs
+
+      - name: Verify final catalog and migration history
+        shell: bash
+        run: |
+          set -euo pipefail
+          migration_count="$(find prisma/migrations -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | wc -l | tr -d ' ')"
+          docker exec -i "$MF02_POSTGRES_CONTAINER_ID" psql --no-psqlrc --set=ON_ERROR_STOP=1 \
+            --set=mf02_server_address="$MF02_POSTGRES_SERVER_ADDRESS" \
+            --set=mf02_expected_migration_count="$migration_count" \
+            --host="$MF02_POSTGRES_SERVER_ADDRESS" --port=5432 --username=postgres \
+            --dbname=nusantarainsight_ai_test < script/verify-mf02-disposable-postgres.sql
+
+      - name: Finalize sanitized report status
+        if: always()
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$MF02_E2E_REPORT_DIR"
+          printf '\nWorkflow job status: %s\n' "$JOB_STATUS" >> "$MF02_E2E_REPORT_DIR/summary.md"
+
+      - name: Upload sanitized summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mf02-postgres-e2e-sanitized
+          path: mf02-e2e-report/summary.md
+          if-no-files-found: error
+          retention-days: 7

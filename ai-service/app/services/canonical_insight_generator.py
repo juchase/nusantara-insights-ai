@@ -116,6 +116,17 @@ class SqlAlchemyInsightRepository:
         )
     """)
 
+    outbox_insert_sql = text('''
+        INSERT INTO "NotificationOutbox" (
+            id, "eventKey", "insightId", "eventType", "ownerUserId", payload, "updatedAt"
+        ) VALUES (
+            :id, :event_key, :insight_id,
+            CAST(:event_type AS "NotificationOutboxEventType"),
+            :owner_user_id, CAST(:payload AS jsonb), CURRENT_TIMESTAMP
+        )
+        ON CONFLICT DO NOTHING
+    ''')
+
     generation_row_sql = text('''
         SELECT id, "generationKey" AS generation_key, "productId" AS product_id,
                scope::text AS scope, "productMappingId" AS product_mapping_id,
@@ -326,6 +337,48 @@ class SqlAlchemyInsightRepository:
     def _result(self, insight_id, reused, record):
         return InsightPersistenceResult(str(insight_id), reused, self._persisted_record(record))
 
+    def _enqueue_notification_outbox(self, db, record, *, insight_id=None) -> None:
+        """Append durable notification events in the current Insight transaction."""
+        insight_id = str(insight_id or record["id"])
+        product_name = record["product_name"]
+        events = [
+            (
+                "INSIGHT_COMPLETED",
+                "completion:v1",
+                "Insight Baru Tersedia",
+                f"Insight untuk produk '{product_name}' sudah siap.",
+                "info",
+            ),
+        ]
+        if record["risk"] == "high":
+            events.append((
+                "INSIGHT_HIGH_RISK",
+                "high-risk:v1",
+                "⚠️ Risiko Tinggi Terdeteksi",
+                f"Produk '{product_name}' memerlukan perhatian segera.",
+                "warning",
+            ))
+
+        for event_type, key_suffix, title, message, notification_type in events:
+            payload = json.dumps({
+                "contractVersion": 1,
+                "title": title,
+                "message": message,
+                "type": notification_type,
+            }, ensure_ascii=False, separators=(",", ":"))
+            db.execute(self.outbox_insert_sql, {
+                "id": str(uuid.uuid4()),
+                "event_key": f"mf02:insight:{insight_id}:{key_suffix}",
+                "insight_id": insight_id,
+                "event_type": event_type,
+                "owner_user_id": record["owner_user_id"],
+                "payload": payload,
+            })
+
+    def _insert_insight_and_outbox(self, db, record) -> None:
+        db.execute(self.insert_sql, record)
+        self._enqueue_notification_outbox(db, record)
+
     def _load_generation_row(self, db, generation_key):
         return db.execute(self.generation_row_sql, {"generation_key": generation_key}).fetchone()
 
@@ -347,6 +400,7 @@ class SqlAlchemyInsightRepository:
             if row["is_stale"]:
                 raise CanonicalInsightError("GENERATION_STALE", "Generasi Insight yang sama sudah stale dan tidak dapat diaktifkan ulang", 409)
             if row["is_active"]:
+                self._enqueue_notification_outbox(db, record, insight_id=row["id"])
                 db.commit()
                 return self._result(row["id"], True, row)
             self._deactivate_context(db, active_context, except_id=row["id"])
@@ -356,11 +410,12 @@ class SqlAlchemyInsightRepository:
                     "staleReason"=NULL, "updatedAt"=:now
                 WHERE id=:id AND "generationKey"=:generation_key AND NOT "isStale"
             '''), {"now": datetime.now(), "id": row["id"], "generation_key": record["generation_key"]})
+            self._enqueue_notification_outbox(db, record, insight_id=row["id"])
             db.commit()
             return self._result(row["id"], True, row)
 
         self._deactivate_context(db, active_context)
-        db.execute(self.insert_sql, record)
+        self._insert_insight_and_outbox(db, record)
         db.commit()
         return self._result(record["id"], False, record)
 
@@ -378,6 +433,7 @@ class SqlAlchemyInsightRepository:
         row = self._row_record(row)
         if not self._row_matches_context(row, active_context, snapshot) or not row["is_active"] or row["is_stale"]:
             raise CanonicalInsightError("GENERATION_CONFLICT", "Pemenang konflik tidak valid untuk active context", 409)
+        self._enqueue_notification_outbox(db, record, insight_id=row["id"])
         db.commit()
         return self._result(row["id"], True, row)
 
@@ -860,6 +916,8 @@ def generate_canonical_insight(
         "id": insight_id,
         "generation_key": generation_key,
         "product_id": request.sales_product_id,
+        "owner_user_id": request.owner_user_id,
+        "product_name": product_name,
         "scope": request.scope,
         "product_mapping_id": mapping.mapping_id if mapping else None,
         "mapping_version": mapping.version if mapping else None,

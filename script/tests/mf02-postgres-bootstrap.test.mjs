@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+const workflow = read("../../.github/workflows/mf02-postgres-integration.yml");
+const bootstrap = read("../bootstrap-mf02-disposable-postgres.sql");
+const runtimeProvision = read("../provision-mf02-test-role.sql");
+const triggerProof = read("./mf02-trigger-dml-proof.sql");
+const finalVerify = read("../verify-mf02-disposable-postgres.sql");
+const suiteRunner = read("../run-mf02-postgres-e2e-suites.sh");
+const targetLoader = read("../../lib/mf02-integration-target.mjs");
+
+test("workflow validates develop pull requests and manual dispatch with read-only scope and disposable PostgreSQL 18.2", () => {
+  assert.match(workflow, /on:\s*\n\s+pull_request:\s*\n\s+branches:\s*\n\s+- develop\s*\n\s+workflow_dispatch:/);
+  assert.match(workflow, /permissions:\s*\n\s+contents:\s*read/);
+  assert.match(workflow, /image:\s*postgres:18\.2\s*$/m);
+  assert.match(workflow, /--health-cmd/);
+  assert.match(workflow, /server_version_num/);
+  assert.match(workflow, /contents:\s*read/);
+  assert.doesNotMatch(workflow, /secrets\./);
+  assert.doesNotMatch(workflow, /pull_request_target/);
+  assert.doesNotMatch(workflow, /^\s+volumes:/m);
+  assert.doesNotMatch(workflow, /MF04|5433|5434/);
+});
+
+test("bootstrap gates the disposable server before mutations and scopes ACL changes to PUBLIC database ACLs", () => {
+  const gate = bootstrap.indexOf("MF-02 disposable bootstrap refused: administrator connection identity mismatch");
+  const firstMutation = bootstrap.search(/^CREATE ROLE/m);
+  assert.ok(gate >= 0 && firstMutation > gate);
+  assert.match(bootstrap, /current_setting\('server_version_num'\)::integer IS DISTINCT FROM 180002/);
+  assert.match(bootstrap, /host\(inet_server_addr\(\)\).*mf02\.expected_server_address/);
+  assert.match(bootstrap, /FROM pg_database LOOP[\s\S]*?REVOKE CONNECT, CREATE, TEMPORARY ON DATABASE %I FROM PUBLIC/);
+  assert.doesNotMatch(bootstrap, /^\s*REVOKE\b.*\b(?:nusantara_mf02_test|nusantara_mf02_migrator)\b/im);
+  assert.match(bootstrap, /CREATE DATABASE nusantarainsight_ai_test OWNER postgres/);
+  assert.match(bootstrap, /GRANT CONNECT ON DATABASE nusantarainsight_ai_test TO nusantara_mf02_test/);
+  assert.match(bootstrap, /GRANT CONNECT, TEMPORARY ON DATABASE nusantarainsight_ai_test TO nusantara_mf02_migrator/);
+  assert.match(bootstrap, /GRANT USAGE, CREATE ON SCHEMA public TO nusantara_mf02_migrator/);
+  assert.match(bootstrap, /ALTER DEFAULT PRIVILEGES FOR ROLE nusantara_mf02_migrator REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC/);
+  assert.ok(bootstrap.indexOf("ALTER DEFAULT PRIVILEGES") < workflow.indexOf("prisma migrate deploy"));
+});
+
+test("workflow service IP is a separate exact server-identity value while client URL remains fixed", () => {
+  assert.match(workflow, /--filter 'ancestor=postgres:18\.2'/);
+  assert.match(workflow, /MF02_POSTGRES_SERVER_ADDRESS=%s/);
+  assert.match(workflow, /postgresql:\/\/nusantara_mf02_test@127\.0\.0\.1:5432\/nusantarainsight_ai_test/);
+  assert.match(workflow, /postgresql:\/\/nusantara_mf02_migrator@127\.0\.0\.1:5432\/nusantarainsight_ai_test/);
+  assert.match(targetLoader, /GITHUB_ACTIONS !== "true"/);
+  assert.match(targetLoader, /isIP\(serverAddressOverride\) !== 4/);
+  assert.match(runtimeProvision, /mf02\.expected_server_address/);
+  assert.match(runtimeProvision, /current_setting\('server_version_num'\)::integer IS DISTINCT FROM 180002/);
+});
+
+test("dynamic server address override is GitHub-only and cannot retarget the client endpoint", () => {
+  const moduleUrl = new URL("../../lib/mf02-integration-target.mjs", import.meta.url).href;
+  const script = `import { MF02_INTEGRATION_TARGET as t } from ${JSON.stringify(moduleUrl)}; process.stdout.write(JSON.stringify({host:t.host,serverAddress:t.serverAddress}));`;
+  const baseEnv = {
+    PATH: process.env.PATH,
+    SystemRoot: process.env.SystemRoot,
+    GITHUB_ACTIONS: "true",
+    MF02_POSTGRES_SERVER_ADDRESS: "172.18.0.8",
+  };
+  const accepted = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: baseEnv });
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.deepEqual(JSON.parse(accepted.stdout), { host: "127.0.0.1", serverAddress: "172.18.0.8" });
+
+  const localOverride = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8", env: { ...baseEnv, GITHUB_ACTIONS: "false" },
+  });
+  assert.notEqual(localOverride.status, 0);
+  assert.doesNotMatch(localOverride.stderr, /postgresql:\/\/|password|secret/i);
+
+  const invalidAddress = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8", env: { ...baseEnv, MF02_POSTGRES_SERVER_ADDRESS: "outside.example" },
+  });
+  assert.notEqual(invalidAddress.status, 0);
+  assert.doesNotMatch(invalidAddress.stderr, /postgresql:\/\/|password|secret/i);
+});
+
+test("trigger proof exercises valid and rejected runtime DML in a rollback-only transaction without EXECUTE", () => {
+  assert.match(triggerProof, /current_user IS DISTINCT FROM 'nusantara_mf02_test'/);
+  assert.match(triggerProof, /has_function_privilege\(current_user, 'public\.mf02_retry_actor_guard\(\)', 'EXECUTE'\)/);
+  assert.match(triggerProof, /'INITIAL', 'mf02-trigger-proof-worker'/);
+  assert.match(triggerProof, /'MANUAL_RETRY', 'mf02-trigger-proof-worker'/);
+  assert.match(triggerProof, /MF02_EXPECTED_TRIGGER_REJECTION SQLSTATE=:SQLSTATE/);
+  assert.match(triggerProof, /ROLLBACK;\s*$/);
+  assert.doesNotMatch(triggerProof, /^\s*GRANT\b/im);
+});
+
+test("seven integration suites use their opt-in flags in a serial fail-fast runner", () => {
+  for (const flag of [
+    "MF02_RUN_POSTGRES_INTEGRATION",
+    "MF02_RUN_OUTBOX_INTEGRATION",
+    "MF02_RUN_OUTBOX_DISPATCHER_INTEGRATION",
+    "MF02_RUN_OUTBOX_MATERIALIZER_INTEGRATION",
+    "MF02_WORKER_STAGE_PG",
+    "MF02_WORKER_STAGE_RETRY_PG",
+    "MF02_WORKER_RELIABILITY_PG",
+  ]) assert.ok(suiteRunner.includes(flag), `missing opt-in ${flag}`);
+  assert.match(suiteRunner, /^set -euo pipefail/m);
+  assert.doesNotMatch(suiteRunner, /&\s*$/m);
+  assert.match(workflow, /Run the seven PostgreSQL integration suites serially/);
+  assert.match(workflow, /if: always\(\)/);
+  assert.match(workflow, /mf02-e2e-report\/summary\.md/);
+});
+
+test("final catalog verifier checks migrations, all-database privileges, function ACL, triggers, and Prisma isolation", () => {
+  for (const expression of [
+    "mf02_expected_migration_count",
+    "rolled_back_at",
+    "migration_row_count <> expected_count",
+    "finished_at IS NULL AND rolled_back_at IS NULL",
+    "has_database_privilege('nusantara_mf02_test'",
+    "has_database_privilege('nusantara_mf02_migrator'",
+    "has_function_privilege('nusantara_mf02_test'",
+    "public.\"_prisma_migrations\"",
+    "tgenabled='D'",
+  ]) assert.ok(finalVerify.includes(expression), `missing final verification ${expression}`);
+  assert.doesNotMatch(finalVerify, /^\s*(?:INSERT|UPDATE|DELETE|TRUNCATE|CREATE|ALTER|DROP|GRANT|REVOKE)\b/im);
+});
