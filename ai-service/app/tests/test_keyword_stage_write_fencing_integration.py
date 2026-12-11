@@ -107,12 +107,18 @@ class KeywordStageWriteFencingPostgreSQLTests(unittest.TestCase):
         )
         try:
             with cls.engine.connect() as connection:
-                identity = connection.execute(text('''
+                identity = dict(connection.execute(text('''
                     SELECT current_database() AS database, current_user AS role,
-                           host(inet_server_addr()) AS host, inet_server_port() AS port,
+                           host(inet_server_addr()) AS server_address,
+                           inet_server_port() AS port,
                            current_schema() AS schema,
                            current_setting('server_version_num')::integer AS server_version_num
-                ''')).mappings().one()
+                ''')).mappings().one())
+
+            # host adalah alamat endpoint dari DATABASE_URL,
+            # sedangkan server_address adalah alamat server PostgreSQL.
+            identity["host"] = urlsplit(raw_url).hostname
+
             if any(identity[key] != EXPECTED[key] for key in EXPECTED):
                 raise RuntimeError("Connected PostgreSQL identity is not the approved MF-02 test target")
 
