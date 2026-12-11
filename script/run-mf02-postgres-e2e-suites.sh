@@ -12,6 +12,28 @@ append_result() {
   printf '%s\n' "$1" >> "$summary"
 }
 
+print_sanitized_log() {
+  local log="$1"
+  # Keep actionable test diagnostics while preventing database URLs or credentials
+  # from being copied into the Actions log or uploaded summary.
+  sed -E \
+    -e 's#postgres(ql)?://[^[:space:]"'"'"']+#<DATABASE_URL_REDACTED>#g' \
+    -e 's#([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd][=:])[[:graph:]]+#\1<REDACTED>#g' \
+    "$log"
+}
+
+record_suite_failure_details() {
+  local title="$1" log="$2"
+  {
+    printf '\n### Sanitized failure details: %s\n\n' "$title"
+    printf '%s\n' '```text'
+    print_sanitized_log "$log" | tail -n 100
+    printf '%s\n' '```'
+  } >> "$summary"
+  printf '\nMF-02 suite failed: %s (last 100 sanitized log lines follow)\n' "$title" >&2
+  print_sanitized_log "$log" | tail -n 100 >&2
+}
+
 run_python_suite() {
   local title="$1" flag="$2" module="$3" log total skipped passed failed failures errors command
   log="$(mktemp)"
@@ -20,6 +42,12 @@ run_python_suite() {
     total="$(sed -nE 's/^Ran ([0-9]+) tests?.*/\1/p' "$log" | tail -n 1)"
     skipped="$(sed -nE 's/.*skipped=([0-9]+).*/\1/p' "$log" | tail -n 1)"
     total="${total:-0}"; skipped="${skipped:-0}"; passed="$((total - skipped))"
+    if [[ "$total" -eq 0 || "$skipped" -ne 0 ]]; then
+      append_result "| $title | FAIL | $passed | 0 | $skipped | \`$command\` |"
+      record_suite_failure_details "$title (zero tests or unexpected skips)" "$log"
+      rm -f "$log"
+      return 1
+    fi
     append_result "| $title | PASS | $passed | 0 | $skipped | \`$command\` |"
   else
     total="$(sed -nE 's/^Ran ([0-9]+) tests?.*/\1/p' "$log" | tail -n 1)"
@@ -29,6 +57,7 @@ run_python_suite() {
     total="${total:-0}"; failures="${failures:-0}"; errors="${errors:-0}"; skipped="${skipped:-0}"
     failed="$((failures + errors))"; passed="$((total - failed - skipped))"
     append_result "| $title | FAIL | $passed | $failed | $skipped | \`$command\` |"
+    record_suite_failure_details "$title" "$log"
     rm -f "$log"
     return 1
   fi
@@ -44,13 +73,21 @@ run_node_suite() {
     passed="$(sed -nE 's/^# pass ([0-9]+).*/\1/p' "$log" | tail -n 1)"
     failed="$(sed -nE 's/^# fail ([0-9]+).*/\1/p' "$log" | tail -n 1)"
     skipped="$(sed -nE 's/^# skipped ([0-9]+).*/\1/p' "$log" | tail -n 1)"
-    append_result "| $title | PASS | ${passed:-0} | ${failed:-0} | ${skipped:-0} | \`$command\` |"
+    tests="${tests:-0}"; passed="${passed:-0}"; failed="${failed:-0}"; skipped="${skipped:-0}"
+    if [[ "$tests" -eq 0 || "$skipped" -ne 0 || "$failed" -ne 0 ]]; then
+      append_result "| $title | FAIL | $passed | $failed | $skipped | \`$command\` |"
+      record_suite_failure_details "$title (zero tests, failures, or unexpected skips)" "$log"
+      rm -f "$log"
+      return 1
+    fi
+    append_result "| $title | PASS | $passed | $failed | $skipped | \`$command\` |"
   else
     tests="$(sed -nE 's/^# tests ([0-9]+).*/\1/p' "$log" | tail -n 1)"
     passed="$(sed -nE 's/^# pass ([0-9]+).*/\1/p' "$log" | tail -n 1)"
     failed="$(sed -nE 's/^# fail ([0-9]+).*/\1/p' "$log" | tail -n 1)"
     skipped="$(sed -nE 's/^# skipped ([0-9]+).*/\1/p' "$log" | tail -n 1)"
     append_result "| $title | FAIL | ${passed:-0} | ${failed:-0} | ${skipped:-0} | \`$command\` |"
+    record_suite_failure_details "$title" "$log"
     rm -f "$log"
     return 1
   fi
