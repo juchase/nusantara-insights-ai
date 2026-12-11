@@ -67,16 +67,19 @@ test("diagnoses type ACL source before idempotently revoking only target PUBLIC 
   assert.match(sourceGate, /unexpected type USAGE is not sourced exclusively from PUBLIC/);
   const diagnostic = source.slice(diagnosticStart, cleanupStart);
   for (const evidence of [
-    "t.typacl AS raw_typacl", "t.typowner", "acldefault('T', t.typowner)",
+    "t.typacl AS raw_typacl", "t.typowner", "t.typelem AS element_type_oid", "acldefault('T', t.typowner)",
     "x.grantee = 0", "public_acl_usage", "runtime_direct_acl_usage",
     "has_type_privilege('nusantara_mf02_test', t.oid, 'USAGE') AS runtime_effective_usage",
   ]) assert.ok(diagnostic.includes(evidence), `missing type ACL diagnostic evidence: ${evidence}`);
   const cleanup = source.slice(cleanupStart, cleanupEnd);
-  assert.match(cleanup, /n\.nspname = 'public' AND t\.typtype <> 'p'/);
+  assert.match(cleanup, /n\.nspname = 'public' AND t\.typtype <> 'p' AND t\.typelem = 0/,
+    "only grantable element types are cleanup targets");
   assert.match(cleanup, /REVOKE USAGE ON TYPE %I\.%I FROM PUBLIC/);
   assert.match(cleanup, /'public', item\.typname/);
   assert.doesNotMatch(cleanup, /REVOKE\s+USAGE\s+ON\s+TYPE\s+%I\.%I\s+FROM\s+(?!PUBLIC\b)/i,
     "cleanup must not revoke from named roles");
+  assert.equal((source.match(/t\.typelem\s*=\s*0/g) ?? []).length, 4,
+    "diagnostic, source gate, cleanup, and strict assertion all exclude array rows");
   assert.match(source, /GRANT USAGE ON TYPE[\s\S]*?public\."NotificationOutboxStatus"[\s\S]*?TO nusantara_mf02_test;/,
     "the ten approved runtime enum grants remain present");
 });

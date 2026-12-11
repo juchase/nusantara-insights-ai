@@ -191,6 +191,7 @@ TO nusantara_mf02_test;
 SELECT t.typname,
        pg_get_userbyid(t.typowner) AS type_owner,
        t.typacl AS raw_typacl,
+       t.typelem AS element_type_oid,
        EXISTS (
          SELECT 1 FROM aclexplode(COALESCE(t.typacl, acldefault('T', t.typowner))) x
          WHERE x.grantee = 0 AND x.privilege_type = 'USAGE'
@@ -203,7 +204,7 @@ SELECT t.typname,
        has_type_privilege('nusantara_mf02_test', t.oid, 'USAGE') AS runtime_effective_usage
 FROM pg_type t
 JOIN pg_namespace n ON n.oid = t.typnamespace
-WHERE n.nspname = 'public' AND t.typtype <> 'p'
+WHERE n.nspname = 'public' AND t.typtype <> 'p' AND t.typelem = 0
 ORDER BY t.typname;
 
 -- Prove that every unexpected effective type privilege is attributable to
@@ -220,7 +221,7 @@ BEGIN
   IF EXISTS (
     SELECT 1
     FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
-    WHERE n.nspname = 'public' AND t.typtype <> 'p'
+    WHERE n.nspname = 'public' AND t.typtype <> 'p' AND t.typelem = 0
       AND NOT (t.typname = ANY(allowed_types))
       AND has_type_privilege('nusantara_mf02_test', t.oid, 'USAGE')
       AND (
@@ -240,8 +241,9 @@ BEGIN
 END
 $mf02_verify_public_type_usage_source$;
 
--- Types are database-local. This script has already fail-closed on the exact
--- disposable target above. Remove only PUBLIC type USAGE in public; the
+-- Array types (typelem <> 0) cannot receive ACL changes; PostgreSQL applies
+-- the element type's privilege. Normalize only grantable base types. Types are
+-- database-local and the exact disposable target was gated above; the
 -- explicit runtime grants for the ten approved MF-02 enums remain in place.
 DO $mf02_revoke_public_type_usage$
 DECLARE
@@ -250,7 +252,7 @@ BEGIN
   FOR item IN
     SELECT t.typname
     FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
-    WHERE n.nspname = 'public' AND t.typtype <> 'p'
+    WHERE n.nspname = 'public' AND t.typtype <> 'p' AND t.typelem = 0
   LOOP
     EXECUTE format('REVOKE USAGE ON TYPE %I.%I FROM PUBLIC', 'public', item.typname);
   END LOOP;
@@ -340,7 +342,7 @@ BEGIN
   END LOOP;
   FOR item IN
     SELECT t.oid, t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace
-    WHERE n.nspname = 'public' AND t.typtype <> 'p'
+    WHERE n.nspname = 'public' AND t.typtype <> 'p' AND t.typelem = 0
   LOOP
     permitted := item.typname = ANY(allowed_types);
     IF has_type_privilege('nusantara_mf02_test', item.oid, 'USAGE') IS DISTINCT FROM permitted THEN

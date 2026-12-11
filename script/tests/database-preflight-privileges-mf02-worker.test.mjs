@@ -113,6 +113,10 @@ test("complete worker target privilege snapshot passes through catalog adapter",
   assert.deepEqual(seen.find(({ name }) => name === "roles").parameters, [target.role, target.migrationRole]);
   assert.deepEqual(seen.find(({ name }) => name === "migrationFunctionDefaults").parameters, [target.role, target.migrationRole]);
   assert.match(seen.find(({ name }) => name === "migrationFunctionDefaults").sql, /defaclnamespace\s*=\s*0/);
+  assert.match(seen.find(({ name }) => name === "types").sql, /t\.typelem\s*=\s*0/,
+    "the privilege inventory checks element types, not generated array types");
+  assert.match(seen.find(({ name }) => name === "acls").sql, /t\.typelem\s*=\s*0/,
+    "ACL inventory excludes array types whose ACLs are controlled by the element");
   assert.match(seen.find(({ name }) => name === "migrationFunctionDefaults").sql, /defaclobjtype\s*=\s*'f'/);
   assert.match(seen.find(({ name }) => name === "functions").sql, /x\.grantee\s*=\s*0[\s\S]*?PUBLIC|public_execute/);
 });
@@ -251,10 +255,10 @@ test("PUBLIC or another grant source cannot add an effective table privilege", (
   return rejected(snapshot, /unexpected effective table privilege: Product\.TRUNCATE/);
 });
 
-test("composite _prisma_migrations row type PUBLIC USAGE is removed without enabling table access", async (t) => {
+test("composite _prisma_migrations element type PUBLIC USAGE is removed without enabling table access", async (t) => {
   await t.test("pre-cleanup effective PUBLIC USAGE is rejected", async () => {
     const snapshot = makeSnapshot();
-    snapshot.types.push({ type_name: "_prisma_migrations", owner_name: target.migrationRole, type_kind: "c", can_use: true });
+    snapshot.types.push({ type_name: "_prisma_migrations", owner_name: target.migrationRole, type_kind: "c", typelem: 0, can_use: true });
     snapshot.acls.push({ object_type: "type", object_name: "_prisma_migrations", owner_name: target.migrationRole,
       grantee_name: "PUBLIC", grantor_name: target.migrationRole, privilege_type: "USAGE", is_grantable: false });
     await rejected(snapshot, /unexpected effective type USAGE: _prisma_migrations/);
@@ -262,7 +266,7 @@ test("composite _prisma_migrations row type PUBLIC USAGE is removed without enab
 
   await t.test("post-cleanup row type remains inaccessible and all migration-table DML remains denied", async () => {
     const snapshot = makeSnapshot();
-    snapshot.types.push({ type_name: "_prisma_migrations", owner_name: target.migrationRole, type_kind: "c", can_use: false });
+    snapshot.types.push({ type_name: "_prisma_migrations", owner_name: target.migrationRole, type_kind: "c", typelem: 0, can_use: false });
     assert.ok(snapshot.relations.filter((row) => row.table_name === "_prisma_migrations").every((row) => row.allowed === false));
     assert.ok(snapshot.columns.filter((row) => row.table_name === "_prisma_migrations").every((row) => row.allowed === false));
     assert.equal((await verifyWorkerDatabasePreflight(fakeAdapter(snapshot), target)).status, "PASS");
