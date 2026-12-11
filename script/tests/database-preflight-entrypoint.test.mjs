@@ -154,6 +154,49 @@ test("success path verifies both clients read-only, reports safe identity, and d
   assert.doesNotMatch(output.join("\n"), secretPattern);
 });
 
+test("safe catalog validation diagnostics are surfaced without exposing driver details", async () => {
+  const calls = [];
+  const output = [];
+  const clients = [
+    {
+      async $queryRawUnsafe() {
+        throw new Error("postgresql://hidden:do-not-print@127.0.0.1:5432/nusantarainsight_ai_test");
+      },
+      async $disconnect() { calls.push("DISCONNECT1"); },
+    },
+    makeClient(calls, "2"),
+  ];
+  let created = 0;
+  const result = await runMf02PostgresqlPreflight({
+    getTarget: () => target,
+    databaseUrl: url,
+    createClient: () => clients[created++],
+    write: (line) => output.push(line),
+  });
+  assert.equal(result.exitCode, 1);
+  assert.match(output[0], /catalog query failed: identity/);
+  assert.doesNotMatch(output.join("\n"), secretPattern);
+  assert.deepEqual(calls, ["DISCONNECT1", "DISCONNECT2"]);
+});
+
+test("known preflight validation failures report their safe reason", async () => {
+  const output = [];
+  const clients = [makeClient([], "1"), makeClient([], "2")];
+  let created = 0;
+  const result = await runMf02PostgresqlPreflight({
+    getTarget: () => target,
+    databaseUrl: url,
+    createClient: () => clients[created++],
+    verify: async () => {
+      throw new Error("MF02_DATABASE_PREFLIGHT_NO_GO:unexpected effective type USAGE: _prisma_migrations");
+    },
+    write: (line) => output.push(line),
+  });
+  assert.equal(result.exitCode, 1);
+  assert.match(output[0], /unexpected effective type USAGE: _prisma_migrations/);
+  assert.doesNotMatch(output.join("\n"), secretPattern);
+});
+
 test("preflight failure returns nonzero, disconnects both clients, and performs no DML", async () => {
   const calls = [];
   const output = [];

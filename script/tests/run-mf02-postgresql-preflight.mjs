@@ -101,7 +101,12 @@ export async function runMf02PostgresqlPreflight({
     return Object.freeze({ exitCode: 0, status: "PASS", results: Object.freeze(results) });
   } catch (error) {
     // Never print raw provider/driver errors: they may embed a connection URL.
-    write(`NO-GO: ${error?.name === "Mf02PreflightNoGo" ? error.message : "identity/catalog preflight failed"}. No fixture, worker, migration, or cleanup ran.`);
+    const safeMessage = error?.name === "Mf02PreflightNoGo"
+      ? error.message
+      : typeof error?.message === "string" && error.message.startsWith("MF02_DATABASE_PREFLIGHT_NO_GO:")
+        ? error.message.slice("MF02_DATABASE_PREFLIGHT_NO_GO:".length)
+        : "identity/catalog preflight failed";
+    write(`NO-GO: ${safeMessage}. No fixture, worker, migration, or cleanup ran.`);
     return Object.freeze({ exitCode: 1, status: "NO-GO" });
   } finally {
     // Disconnect every client opened so far, even if creation or verification
