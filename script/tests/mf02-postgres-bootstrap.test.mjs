@@ -41,6 +41,44 @@ test("bootstrap gates the disposable server before mutations and scopes ACL chan
   assert.ok(bootstrap.indexOf("ALTER DEFAULT PRIVILEGES") < workflow.indexOf("prisma migrate deploy"));
 });
 
+test("cluster assertions use postgres while pg_default_acl is checked in the target database", () => {
+  const activeConnectionBefore = (needle) => {
+    const needleIndex = bootstrap.indexOf(needle);
+    assert.ok(needleIndex >= 0, `missing SQL assertion ${needle}`);
+    const connections = [...bootstrap.matchAll(/^\\connect\s+(\S+)\s+(\S+)\s*$/gm)]
+      .filter((match) => match.index < needleIndex);
+    assert.ok(connections.length > 0, `missing explicit connection before ${needle}`);
+    const active = connections.at(-1);
+    return { database: active[1], role: active[2], index: active.index };
+  };
+
+  const databasePrivilege = activeConnectionBefore("effective database privilege assertion");
+  assert.deepEqual({ database: databasePrivilege.database, role: databasePrivilege.role }, {
+    database: "postgres",
+    role: "postgres",
+  });
+
+  const defaultAcl = activeConnectionBefore("FROM pg_roles r JOIN pg_default_acl");
+  assert.deepEqual({ database: defaultAcl.database, role: defaultAcl.role }, {
+    database: "nusantarainsight_ai_test",
+    role: "postgres",
+  });
+  const targetIdentityGate = bootstrap.indexOf(
+    "current_database() IS DISTINCT FROM 'nusantarainsight_ai_test'",
+    defaultAcl.index,
+  );
+  const defaultAclAssertion = bootstrap.indexOf("FROM pg_roles r JOIN pg_default_acl", defaultAcl.index);
+  const targetIdentityGateEnd = bootstrap.indexOf("\n$$;", defaultAcl.index);
+  assert.ok(targetIdentityGate >= 0 && targetIdentityGate < defaultAclAssertion);
+  assert.ok(targetIdentityGateEnd > defaultAclAssertion);
+
+  const alterDefaults = activeConnectionBefore("ALTER DEFAULT PRIVILEGES FOR ROLE nusantara_mf02_migrator");
+  assert.deepEqual({ database: alterDefaults.database, role: alterDefaults.role }, {
+    database: "nusantarainsight_ai_test",
+    role: "nusantara_mf02_migrator",
+  });
+});
+
 test("workflow service IP is a separate exact server-identity value while client URL remains fixed", () => {
   assert.match(workflow, /--filter 'ancestor=postgres:18\.2'/);
   assert.match(workflow, /MF02_POSTGRES_SERVER_ADDRESS=%s/);

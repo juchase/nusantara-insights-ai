@@ -111,6 +111,23 @@ BEGIN
     WHERE m.member IN (SELECT oid FROM pg_roles WHERE rolname IN ('nusantara_mf02_migrator','nusantara_mf02_test'))
        OR m.roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('nusantara_mf02_migrator','nusantara_mf02_test'))
   ) THEN RAISE EXCEPTION 'MF-02 disposable bootstrap failed: role security assertion'; END IF;
+END
+$$;
+
+-- pg_default_acl is per-database, so inspect the global default ACL in the
+-- target database where it was created, not in the cluster-admin database.
+\connect nusantarainsight_ai_test postgres
+SELECT set_config('mf02.expected_server_address', :'mf02_server_address', false) AS ignored \gset
+DO $$
+BEGIN
+  IF current_database() IS DISTINCT FROM 'nusantarainsight_ai_test'
+     OR host(inet_server_addr()) IS DISTINCT FROM host(current_setting('mf02.expected_server_address')::inet)
+     OR inet_server_port() IS DISTINCT FROM 5432
+     OR current_setting('server_version_num')::integer IS DISTINCT FROM 180002
+     OR session_user IS DISTINCT FROM 'postgres'
+     OR current_user IS DISTINCT FROM 'postgres' THEN
+    RAISE EXCEPTION 'MF-02 disposable bootstrap refused: default ACL assertion connection identity mismatch';
+  END IF;
 
   IF NOT EXISTS (
     SELECT 1 FROM pg_roles r JOIN pg_default_acl d ON d.defaclrole=r.oid
