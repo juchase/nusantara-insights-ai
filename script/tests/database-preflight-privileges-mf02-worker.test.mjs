@@ -212,6 +212,44 @@ test("runtime Insight privilege contract is read-only", async (t) => {
   });
 });
 
+
+test("runtime ProductMapping access is limited to the resolver read projection", async (t) => {
+  await t.test("approved ProductMapping column SELECT passes", async () => {
+    const snapshot = makeSnapshot();
+    snapshot.columns.push({
+      table_name: "ProductMapping", column_name: "id", privilege_name: "SELECT", allowed: true,
+    });
+    snapshot.acls.push({
+      object_type: "column", object_name: "ProductMapping.id", owner_name: "juchase",
+      grantee_name: target.role, grantor_name: "juchase", privilege_type: "SELECT", is_grantable: false,
+    });
+    assert.equal((await verifyWorkerDatabasePreflight(fakeAdapter(snapshot), target)).status, "PASS");
+  });
+  await t.test("unapproved ProductMapping column SELECT is rejected", () => {
+    const snapshot = makeSnapshot();
+    snapshot.columns.push({
+      table_name: "ProductMapping", column_name: "createdAt", privilege_name: "SELECT", allowed: true,
+    });
+    return rejected(snapshot, /unexpected effective column privilege: ProductMapping\.createdAt\.SELECT/);
+  });
+  await t.test("ProductMapping table-level SELECT remains rejected", () => {
+    const snapshot = makeSnapshot();
+    snapshot.relations.push({
+      table_name: "ProductMapping", relation_kind: "r", owner_name: "juchase",
+      row_security_enabled: false, row_security_forced: false, privilege_name: "SELECT", allowed: true,
+    });
+    return rejected(snapshot, /unexpected effective table privilege: ProductMapping\.SELECT/);
+  });
+  await t.test("unapproved direct ProductMapping column ACL is rejected", () => {
+    const snapshot = makeSnapshot();
+    snapshot.acls.push({
+      object_type: "column", object_name: "ProductMapping.createdAt", owner_name: "juchase",
+      grantee_name: target.role, grantor_name: "juchase", privilege_type: "SELECT", is_grantable: false,
+    });
+    return rejected(snapshot, /unapproved runtime ACL: column ProductMapping\.createdAt SELECT/);
+  });
+});
+
 test("database-owner and object-owner allowlists stay separate", async (t) => {
   await t.test("migration role is rejected as database owner", () => {
     const snapshot = makeSnapshot();
