@@ -266,7 +266,14 @@ class AggregationServiceStage2ATests(unittest.TestCase):
 
         repository = types.SimpleNamespace(
             get_sales_product=lambda db, product_id, owner: ProductRow((
-                product_id, "Produk Uji", owner, "SALES", "sales-dataset-1", "sales-dataset-1", owner,
+                product_id,
+                "Produk Uji",
+                owner,
+                "SALES",
+                "sales-dataset-1",
+                "sales-dataset-1",
+                owner,
+                "PROCESSED",
             )),
             selected_mapping_exists=lambda *args: True,
             should_call_llm=lambda *args: False,

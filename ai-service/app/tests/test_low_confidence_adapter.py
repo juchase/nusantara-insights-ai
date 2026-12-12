@@ -27,7 +27,11 @@ from app.services.product_mapping_service import ProductMappingResolution
 class FakeSession:
     def __init__(self):
         self.rollback_count = 0
+        self.commit_count = 0
         self.closed = False
+
+    def commit(self):
+        self.commit_count += 1
 
     def rollback(self):
         self.rollback_count += 1

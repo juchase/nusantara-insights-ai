@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+from sqlalchemy.exc import IntegrityError
+
 import copy
 import json
 import os
@@ -20,6 +24,17 @@ OWNER_ID = "owner-fixture-1"
 INSIGHT_ID = "insight-fixture-1"
 WORKER_TOKEN = "worker-token-1"
 
+def make_integrity_error(sqlstate, constraint):
+    original = SimpleNamespace(
+        pgcode=sqlstate,
+        diag=SimpleNamespace(constraint_name=constraint),
+    )
+
+    return IntegrityError(
+        "INSERT INTO Notification",
+        {},
+        original,
+    )
 
 def make_event(event_type="INSIGHT_COMPLETED", *, status="PROCESSING", payload=None):
     if event_type == "INSIGHT_HIGH_RISK":
@@ -84,8 +99,17 @@ class FakeSession:
         state = self.factory
         if 'SELECT "ownerUserId" AS owner_user_id' in sql and "FOR UPDATE" not in sql:
             return FakeResult({"owner_user_id": state.outbox["owner_user_id"]})
-        if 'FROM "User"' in sql and "FOR KEY SHARE" in sql:
-            return FakeResult({"id": state.outbox["owner_user_id"]} if state.owner_exists else None)
+        if 'FROM "User"' in sql:
+            if "FOR KEY SHARE" in sql:
+                raise AssertionError(
+                    "Owner existence check must not require row-lock privileges"
+                )
+
+            return FakeResult(
+                {"id": state.outbox["owner_user_id"]}
+                if state.owner_exists
+                else None
+            )
         if 'FROM "NotificationOutbox"' in sql and "FOR UPDATE" in sql:
             return FakeResult(copy.deepcopy(state.outbox))
         if 'SELECT "leaseExpiresAt" > clock_timestamp()' in sql:
@@ -95,6 +119,10 @@ class FakeSession:
         if 'FROM "Notification"' in sql and "FOR UPDATE" in sql:
             return FakeResult(copy.deepcopy(state.notification))
         if 'INSERT INTO "Notification"' in sql:
+            if state.insert_error is not None and not state.insert_error_raised:
+                state.insert_error_raised = True
+                raise state.insert_error
+
             if state.fail_insert:
                 raise RuntimeError("injected notification insert failure")
             state.notification = {
@@ -126,25 +154,50 @@ class FakeSession:
 
 
 class FakeSessionFactory:
-    def __init__(self, *, outbox=None, attempt=None, notification=None, lease_active=True,
-                 fail_insert=False, fail_outbox_update=False):
+    def __init__(
+        self,
+        *,
+        outbox=None,
+        attempt=None,
+        notification=None,
+        lease_active=True,
+        fail_insert=False,
+        fail_outbox_update=False,
+        insert_error=None,
+        notification_after_insert_error=None,
+    ):
         self.outbox = outbox or make_event()
         self.attempt = attempt or make_attempt()
         self.notification = notification
         self.lease_active = lease_active
         self.fail_insert = fail_insert
         self.fail_outbox_update = fail_outbox_update
+        self.insert_error = insert_error
+        self.insert_error_raised = False
+        self.notification_after_insert_error = notification_after_insert_error
         self.owner_exists = True
         self.commits = 0
         self.rollbacks = 0
 
     @contextmanager
     def begin(self):
-        snapshot = copy.deepcopy((self.outbox, self.attempt, self.notification))
+        snapshot = copy.deepcopy(
+            (self.outbox, self.attempt, self.notification)
+        )
+
         try:
             yield FakeSession(self)
         except Exception:
             self.outbox, self.attempt, self.notification = snapshot
+
+            if (
+                self.insert_error_raised
+                and self.notification_after_insert_error is not None
+            ):
+                self.notification = copy.deepcopy(
+                    self.notification_after_insert_error
+                )
+
             self.rollbacks += 1
             raise
         else:
@@ -380,6 +433,103 @@ class NotificationOutboxMaterializerTests(unittest.TestCase):
         self.assertTrue(raised.exception.stale_claim)
         self.assertIsNone(db.notification)
         self.assertEqual(db.outbox["status"], "PENDING")
+
+
+    def test_missing_owner_returns_owner_unavailable(self):
+        db = FakeSessionFactory()
+        db.owner_exists = False
+
+        with self.assertRaises(NotificationOutboxMaterializationError) as raised:
+            materialize_notification_outbox(db, OUTBOX_ID, WORKER_TOKEN)
+
+        self.assertEqual(raised.exception.code, "owner_unavailable")
+        self.assertTrue(raised.exception.stale_claim)
+        self.assertIsNone(db.notification)
+        self.assertEqual(db.rollbacks, 1)
+        self.assertEqual(db.commits, 0)
+
+    def test_owner_fk_violation_returns_owner_unavailable(self):
+        db = FakeSessionFactory(
+            insert_error=make_integrity_error(
+                "23503",
+                "Notification_userId_fkey",
+            )
+        )
+
+        with self.assertRaises(NotificationOutboxMaterializationError) as raised:
+            materialize_notification_outbox(db, OUTBOX_ID, WORKER_TOKEN)
+
+        self.assertEqual(raised.exception.code, "owner_unavailable")
+        self.assertTrue(raised.exception.stale_claim)
+        self.assertIsNone(db.notification)
+        self.assertEqual(db.rollbacks, 1)
+        self.assertEqual(db.commits, 0)
+
+    def test_unrelated_fk_violation_is_reraised(self):
+        error = make_integrity_error(
+            "23503",
+            "Notification_someOtherRelation_fkey",
+        )
+        db = FakeSessionFactory(insert_error=error)
+
+        with self.assertRaises(IntegrityError) as raised:
+            materialize_notification_outbox(db, OUTBOX_ID, WORKER_TOKEN)
+
+        self.assertIs(raised.exception, error)
+        self.assertIsNone(db.notification)
+        self.assertEqual(db.rollbacks, 1)
+        self.assertEqual(db.commits, 0)
+
+    def test_source_outbox_unique_conflict_retries_and_reuses_notification(self):
+        concurrent_notification = {
+            "id": "notification-created-concurrently",
+            "user_id": OWNER_ID,
+            "source_outbox_id": OUTBOX_ID,
+            "title": "Insight Baru Tersedia",
+            "message": "Insight untuk produk 'Teh Nusantara' sudah siap.",
+            "type": "info",
+        }
+
+        db = FakeSessionFactory(
+            insert_error=make_integrity_error(
+                "23505",
+                "Notification_sourceOutboxId_key",
+            ),
+            notification_after_insert_error=concurrent_notification,
+        )
+
+        result = materialize_notification_outbox(
+            db,
+            OUTBOX_ID,
+            WORKER_TOKEN,
+            notification_id_factory=lambda: "notification-new",
+        )
+
+        self.assertEqual(
+            result.notification_id,
+            "notification-created-concurrently",
+        )
+        self.assertTrue(result.replayed)
+        self.assertEqual(db.notification, concurrent_notification)
+        self.assertEqual(db.outbox["status"], "DELIVERED")
+        self.assertEqual(db.attempt["status"], "SUCCEEDED")
+        self.assertEqual(db.rollbacks, 1)
+        self.assertEqual(db.commits, 1)
+
+    def test_unrelated_integrity_error_is_reraised(self):
+        error = make_integrity_error(
+            "23505",
+            "Notification_unrelated_unique_constraint",
+        )
+        db = FakeSessionFactory(insert_error=error)
+
+        with self.assertRaises(IntegrityError) as raised:
+            materialize_notification_outbox(db, OUTBOX_ID, WORKER_TOKEN)
+
+        self.assertIs(raised.exception, error)
+        self.assertIsNone(db.notification)
+        self.assertEqual(db.rollbacks, 1)
+        self.assertEqual(db.commits, 0)
 
 
 if __name__ == "__main__":

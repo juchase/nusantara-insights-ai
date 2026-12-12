@@ -11,12 +11,11 @@ from unittest.mock import Mock, patch
 from sqlalchemy.exc import IntegrityError
 
 # Prevent importing the production engine/session factory in this non-DB test.
-utils_package = types.ModuleType("app.utils")
-utils_package.__path__ = []
+
 utils_db = types.ModuleType("app.utils.db")
 utils_db.SessionLocal = Mock(name="SessionLocal")
-sys.modules.setdefault("app.utils", utils_package)
 sys.modules.setdefault("app.utils.db", utils_db)
+
 database_module = types.ModuleType("database")
 database_module.get_db = lambda: None
 sys.modules.setdefault("database", database_module)
