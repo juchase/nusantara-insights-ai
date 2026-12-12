@@ -57,7 +57,7 @@ function makeSnapshot() {
     functions: [{ function_name: target.lockFunction, owner_name: target.lockFunctionOwner,
       security_definer: true, function_settings: ["search_path=pg_catalog"], language_name: "plpgsql",
       can_execute: true, lock_owner_can_execute: true, public_execute: false, runtime_direct_execute: true,
-      runtime_execute_grantable: false, runtime_execute_grantor: "postgres" }],
+      runtime_execute_grantable: false, runtime_execute_grantor: target.lockFunctionOwner }],
     lockOwnerPrivileges: [],
     lockOwnerRelations: [],
     lockOwnerTypes: publicTypes.map((type_name) => ({ type_name, can_use: type_name === "ForecastFrequency" })),
@@ -125,7 +125,7 @@ function makeSnapshot() {
     { object_type: "function", object_name: target.lockFunction, owner_name: target.lockFunctionOwner,
       grantee_name: target.lockFunctionOwner, grantor_name: target.lockFunctionOwner, privilege_type: "EXECUTE", is_grantable: false },
     { object_type: "function", object_name: target.lockFunction, owner_name: target.lockFunctionOwner,
-      grantee_name: target.role, grantor_name: "postgres", privilege_type: "EXECUTE", is_grantable: false },
+      grantee_name: target.role, grantor_name: target.lockFunctionOwner, privilege_type: "EXECUTE", is_grantable: false },
   );
   return snapshot;
 }
@@ -255,6 +255,19 @@ test("global migration function defaults and post-migration function ACLs are di
       const snapshot = makeSnapshot();
       snapshot.functions[0].runtime_execute_grantor = "unknown_grantor";
       return rejected(snapshot, /approved lock function EXECUTE contract/);
+    });
+    await t.test("superuser grant command is attributed to the exact function owner", () => {
+      const snapshot = makeSnapshot();
+      snapshot.functions[0].runtime_execute_grantor = "postgres";
+      snapshot.acls.find((acl) => acl.object_type === "function" && acl.grantee_name === target.role).grantor_name = "postgres";
+      return rejected(snapshot, /approved lock function EXECUTE contract|runtime ACL grantor/);
+    });
+    await t.test("every direct runtime function ACL entry must use the exact owner grantor", () => {
+      const snapshot = makeSnapshot();
+      snapshot.acls.push({ object_type: "function", object_name: target.lockFunction,
+        owner_name: target.lockFunctionOwner, grantee_name: target.role, grantor_name: "postgres",
+        privilege_type: "EXECUTE", is_grantable: false });
+      return rejected(snapshot, /approved lock function ACL owner or grantor/);
     });
     await t.test("grant option rejected", () => {
       const snapshot = makeSnapshot();

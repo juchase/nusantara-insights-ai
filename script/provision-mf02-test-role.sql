@@ -674,6 +674,36 @@ BEGIN
      ) THEN
     RAISE EXCEPTION 'MF-02 approved source lock function definition is invalid';
   END IF;
+  RAISE NOTICE 'MF-02 approved source lock function ACL diagnostic: %', (
+    SELECT jsonb_build_object(
+      'session_user', session_user,
+      'current_user', current_user,
+      'function_owner', pg_get_userbyid(p.proowner),
+      'proacl', p.proacl::text,
+      'acl_entries', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+          'grantee', CASE x.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(x.grantee) END,
+          'grantor', pg_get_userbyid(x.grantor),
+          'privilege', x.privilege_type,
+          'grantable', x.is_grantable
+        ) ORDER BY x.grantee, x.grantor, x.privilege_type)
+        FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x
+      ), '[]'::jsonb),
+      'runtime_has_execute', has_function_privilege('nusantara_mf02_test', p.oid, 'EXECUTE'),
+      'public_acl_has_execute', EXISTS (
+        SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x
+        WHERE x.grantee=0 AND x.privilege_type='EXECUTE'
+      ),
+      'runtime_acl_entries_valid', NOT EXISTS (
+        SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x
+        WHERE x.grantee=(SELECT oid FROM pg_roles WHERE rolname='nusantara_mf02_test')
+          AND (x.privilege_type<>'EXECUTE' OR x.is_grantable
+            OR pg_get_userbyid(x.grantor) IS DISTINCT FROM 'nusantara_mf02_lock_owner')
+      )
+    )
+    FROM pg_proc p
+    WHERE p.oid=to_regprocedure('public.mf02_lock_insight_inputs(jsonb)')
+  );
   IF NOT has_function_privilege('nusantara_mf02_test', 'public.mf02_lock_insight_inputs(jsonb)', 'EXECUTE')
      OR EXISTS (
        SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x
@@ -683,7 +713,8 @@ BEGIN
        SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x
        WHERE p.oid=to_regprocedure('public.mf02_lock_insight_inputs(jsonb)')
          AND x.grantee=(SELECT oid FROM pg_roles WHERE rolname='nusantara_mf02_test')
-         AND (x.privilege_type<>'EXECUTE' OR x.is_grantable OR pg_get_userbyid(x.grantor) NOT IN ('juchase','postgres','nusantara_mf02_migrator'))
+         AND (x.privilege_type<>'EXECUTE' OR x.is_grantable
+           OR pg_get_userbyid(x.grantor) IS DISTINCT FROM 'nusantara_mf02_lock_owner')
      ) THEN
     RAISE EXCEPTION 'MF-02 approved source lock function ACL is invalid';
   END IF;

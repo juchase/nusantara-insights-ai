@@ -53,11 +53,16 @@ test("final SQL assertions validate effective privilege boundaries without touch
   }
   assert.match(source, /_prisma_migrations/);
   assert.match(source, /has_function_privilege\('nusantara_mf02_test', p\.oid, 'EXECUTE'\)/);
+  const aclDiagnostic = source.indexOf("MF-02 approved source lock function ACL diagnostic");
+  const aclAssertion = source.indexOf("IF NOT has_function_privilege('nusantara_mf02_test', 'public.mf02_lock_insight_inputs(jsonb)', 'EXECUTE')");
+  assert.ok(aclDiagnostic >= 0 && aclAssertion > aclDiagnostic,
+    "the actual ACL and each assertion input are logged before the fail-closed ACL gate");
   assert.match(source, /x\.grantee = 0 AND x\.privilege_type = 'EXECUTE'/);
   assert.match(source, /x\.grantee = \(SELECT oid FROM pg_roles WHERE rolname = 'nusantara_mf02_test'\)/);
   assert.match(source, /runtime role has database privilege outside the target/);
   assert.match(source, /public\.mf02_lock_insight_inputs\(jsonb\)/);
   assert.match(source, /approved source lock function definition is invalid/);
+  assert.match(source, /pg_get_userbyid\(x\.grantor\) IS DISTINCT FROM 'nusantara_mf02_lock_owner'/);
   assert.match(source, /lock owner column privilege set is invalid/);
   assert.match(source, /MF-02 approved source lock function ACL is invalid/);
   assert.doesNotMatch(source, /^\s*(INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|TRUNCATE|ALTER\s+TABLE|DROP\s+TABLE)\b/im);
@@ -90,6 +95,13 @@ test("the exact SECURITY DEFINER lock function preserves the producer lock set w
   assert.match(source, /GRANT EXECUTE ON FUNCTION public\.mf02_lock_insight_inputs\(jsonb\) TO nusantara_mf02_test/);
   assert.doesNotMatch(source, /GRANT\s+UPDATE\s*\([^)]*\)\s+ON TABLE\s+public\."(?:Product|Dataset|ProductMapping|Sales|Prediction|ForecastModelSelection|Review|KeywordSummary)"\s+TO nusantara_mf02_test/i,
     "runtime receives no source-table UPDATE grant");
+  for (const field of ["session_user", "current_user", "function_owner", "proacl", "acl_entries",
+    "runtime_has_execute", "public_acl_has_execute", "runtime_acl_entries_valid"]) {
+    assert.ok(source.includes(`'${field}'`), `safe function ACL diagnostic must include ${field}`);
+  }
+  assert.match(source, /'grantee', CASE x\.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid\(x\.grantee\) END/);
+  assert.match(source, /'grantor', pg_get_userbyid\(x\.grantor\)/);
+  assert.match(source, /'grantable', x\.is_grantable/);
 });
 
 test("mapping lock input requires an integral bounded version and maps invalid timestamps to MAPPING_NOT_VALID", () => {
