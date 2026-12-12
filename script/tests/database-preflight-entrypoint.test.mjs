@@ -26,7 +26,7 @@ test("single approved target resolves and a missing URL fails before creating a 
   const output = [];
   const result = await runMf02PostgresqlPreflight({
     getTarget: getAuthorizedWorkerIntegrationTarget,
-    databaseUrl: undefined,
+    databaseUrl: "",
     createClient: () => { created = true; },
     write: (line) => output.push(line),
   });
