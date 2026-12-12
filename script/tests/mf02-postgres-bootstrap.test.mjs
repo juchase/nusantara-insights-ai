@@ -17,7 +17,7 @@ const materializerIntegration = read("../../ai-service/app/tests/test_notificati
 const pythonTarget = read("../../ai-service/app/tests/mf02_test_target.py");
 
 test("workflow validates develop pull requests and manual dispatch with read-only scope and disposable PostgreSQL 18.2", () => {
-  assert.match(workflow, /on:\s*\n\s+pull_request:\s*\n\s+branches:\s*\n\s+- develop\s*\n\s+workflow_dispatch:/);
+  assert.match(workflow, /on:\s*\n\s+pull_request:\s*\n\s+branches:\s*\n\s+- develop\s*\n(?:\s+types:\s*\n(?:\s+- [a-z_]+\s*\n)+)?\s+workflow_dispatch:/);
   assert.match(workflow, /permissions:\s*\n\s+contents:\s*read/);
   assert.match(workflow, /image:\s*postgres:18\.2\s*$/m);
   assert.match(workflow, /--health-cmd/);
