@@ -240,6 +240,14 @@ class NotificationOutboxMaterializerPostgreSQLTests(unittest.TestCase):
                 FROM "NotificationOutboxAttempt" WHERE id=:id'''), {"id": self.ids["attempt"]}).mappings().one()
 
     def test_one_event_materializes_exactly_one_notification(self):
+        with self.engine.connect() as connection:
+            can_update_notification = connection.execute(text("""
+                SELECT has_any_column_privilege(
+                    current_user, 'public."Notification"', 'UPDATE'
+                )
+            """)).scalar_one()
+        self.assertFalse(can_update_notification)
+
         result = materialize_notification_outbox(self.SessionLocal, self.ids["outbox"], self.ids["worker_token"])
         rows = self._notification_rows(self.ids["outbox"])
         self.assertEqual(len(rows), 1)

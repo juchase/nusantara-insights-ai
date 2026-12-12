@@ -116,7 +116,11 @@ class FakeSession:
             return FakeResult({"active": state.lease_active})
         if 'FROM "NotificationOutboxAttempt"' in sql and "FOR UPDATE" in sql:
             return FakeResult(copy.deepcopy(state.attempt))
-        if 'FROM "Notification"' in sql and "FOR UPDATE" in sql:
+        if 'FROM "Notification"' in sql:
+            if "FOR UPDATE" in sql:
+                raise AssertionError(
+                    "Notification lookup must not require UPDATE privilege"
+                )
             return FakeResult(copy.deepcopy(state.notification))
         if 'INSERT INTO "Notification"' in sql:
             if state.insert_error is not None and not state.insert_error_raised:

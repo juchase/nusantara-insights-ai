@@ -54,12 +54,14 @@ _ATTEMPT_FOR_UPDATE = text('''
     FOR UPDATE
 ''')
 
+# The Outbox row is already locked FOR UPDATE, serializing materializers
+# for the same event. Keep this lookup read-only because the runtime role
+# intentionally has no UPDATE privilege on Notification.
 _NOTIFICATION_BY_SOURCE = text('''
     SELECT id, "userId" AS user_id, title, message, type,
            "sourceOutboxId" AS source_outbox_id
     FROM "Notification"
     WHERE "sourceOutboxId" = :outbox_id
-    FOR UPDATE
 ''')
 
 _INSERT_NOTIFICATION = text('''
