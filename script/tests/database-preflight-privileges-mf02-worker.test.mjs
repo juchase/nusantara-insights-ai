@@ -32,7 +32,7 @@ const columnPrivileges = ["SELECT", "INSERT", "UPDATE", "REFERENCES"];
 const lockSelectColumns = {
   Product: ["id", "name", "userId", "datasetId"],
   Dataset: ["id", "ownerUserId", "type", "status"],
-  ProductMapping: ["id", "ownerUserId", "reviewProductId", "salesProductId", "reviewDatasetId", "salesDatasetId", "version", "lastValidatedAt", "status", "lastValidatedByUserId"],
+  ProductMapping: ["id", "ownerUserId", "reviewProductId", "salesProductId", "reviewDatasetId", "salesDatasetId", "version", "lastValidatedAt", "status", "lastValidatedByUserId", "createdByUserId"],
   Sales: ["id", "productId"],
   Prediction: ["id", "productId", "freq"],
   ForecastModelSelection: ["id", "productId", "frequency"],
