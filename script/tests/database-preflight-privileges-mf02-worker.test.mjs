@@ -165,6 +165,12 @@ test("complete worker target privilege snapshot passes through catalog adapter",
   assert.match(seen.find(({ name }) => name === "migrationFunctionDefaults").sql, /defaclnamespace\s*=\s*0/);
   assert.match(seen.find(({ name }) => name === "types").sql, /t\.typelem\s*=\s*0/,
     "the privilege inventory checks element types, not generated array types");
+  assert.match(seen.find(({ name }) => name === "functions").sql,
+    /CASE WHEN p\.oid = to_regprocedure\('public\.mf02_lock_insight_inputs\(jsonb\)'\)[\s\S]*?THEN 'public\.mf02_lock_insight_inputs\(jsonb\)'/,
+    "the approved function uses exact OID identity, independent of catalog argument names");
+  assert.match(seen.find(({ name }) => name === "acls").sql,
+    /SELECT 'function', CASE WHEN p\.oid = to_regprocedure\('public\.mf02_lock_insight_inputs\(jsonb\)'\)[\s\S]*?THEN 'public\.mf02_lock_insight_inputs\(jsonb\)'/,
+    "the approved function ACL owner row uses the same canonical signature identity");
   assert.match(seen.find(({ name }) => name === "acls").sql,
     /acldefault\(CASE WHEN c\.relkind = 'S' THEN 's'::"char" ELSE 'r'::"char" END, c\.relowner\)/,
     "ACL inventory casts relation default ACL kind to PostgreSQL internal char");
@@ -243,13 +249,24 @@ test("global migration function defaults and post-migration function ACLs are di
     snapshot.functions.push({ function_name: "public.mf02_lock_insight_inputs(text)", owner_name: target.lockFunctionOwner,
       can_execute: true, public_execute: false, runtime_direct_execute: true,
       runtime_execute_grantable: false, runtime_execute_grantor: "postgres" });
-    return rejected(snapshot, /function owner is outside/);
+    return rejected(snapshot, /unapproved lock function overload/);
+  });
+  await t.test("lock-function owner is not authorized to own any other function", () => {
+    const snapshot = makeSnapshot();
+    snapshot.functions.push({ function_name: "public.unapproved_helper()", owner_name: target.lockFunctionOwner,
+      can_execute: false, lock_owner_can_execute: false, public_execute: false, runtime_direct_execute: false });
+    return rejected(snapshot, /public function owner is outside/);
   });
   await t.test("approved function owner, grantor, and grant option are exact", async (t) => {
     await t.test("wrong owner rejected", () => {
       const snapshot = makeSnapshot();
       snapshot.functions[0].owner_name = target.migrationRole;
       return rejected(snapshot, /function owner is outside/);
+    });
+    await t.test("approved signature ACL owner must also match the exact function owner", () => {
+      const snapshot = makeSnapshot();
+      snapshot.acls.find((acl) => acl.object_type === "function" && acl.grantee_name === target.role).owner_name = target.migrationRole;
+      return rejected(snapshot, /approved lock function ACL owner or grantor/);
     });
     await t.test("wrong grantor rejected", () => {
       const snapshot = makeSnapshot();
