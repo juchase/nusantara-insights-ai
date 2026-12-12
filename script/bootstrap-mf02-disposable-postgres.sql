@@ -17,11 +17,12 @@ BEGIN
      OR current_setting('server_version_num')::integer IS DISTINCT FROM 180002
      OR current_schema() IS DISTINCT FROM 'public'
      OR session_user IS DISTINCT FROM 'postgres'
-     OR current_user IS DISTINCT FROM 'postgres' THEN
+     OR current_user IS DISTINCT FROM 'postgres'
+     OR NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname=session_user AND rolsuper) THEN
     RAISE EXCEPTION 'MF-02 disposable bootstrap refused: administrator connection identity mismatch';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_database WHERE datname='nusantarainsight_ai_test')
-     OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('nusantara_mf02_migrator','nusantara_mf02_test')) THEN
+      OR EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('nusantara_mf02_migrator','nusantara_mf02_test','nusantara_mf02_lock_owner')) THEN
     RAISE EXCEPTION 'MF-02 disposable bootstrap refused: target database or role already exists';
   END IF;
 END
@@ -29,6 +30,7 @@ $$;
 
 CREATE ROLE nusantara_mf02_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
 CREATE ROLE nusantara_mf02_test LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
+CREATE ROLE nusantara_mf02_lock_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
 CREATE DATABASE nusantarainsight_ai_test OWNER postgres;
 
 -- Strict runtime preflight inspects every pg_database row, including template0.
@@ -92,6 +94,9 @@ BEGIN
     SELECT 1 FROM pg_database d
     WHERE has_database_privilege('nusantara_mf02_test', d.oid, 'CREATE')
        OR has_database_privilege('nusantara_mf02_test', d.oid, 'TEMPORARY')
+       OR has_database_privilege('nusantara_mf02_lock_owner', d.oid, 'CONNECT')
+       OR has_database_privilege('nusantara_mf02_lock_owner', d.oid, 'CREATE')
+       OR has_database_privilege('nusantara_mf02_lock_owner', d.oid, 'TEMPORARY')
        OR (d.oid <> target_oid AND has_database_privilege('nusantara_mf02_test', d.oid, 'CONNECT'))
        OR (d.oid = target_oid AND NOT has_database_privilege('nusantara_mf02_test', d.oid, 'CONNECT'))
        OR has_database_privilege('nusantara_mf02_migrator', d.oid, 'CREATE')
@@ -108,8 +113,12 @@ BEGIN
         OR r.rolreplication OR r.rolbypassrls OR r.rolinherit OR r.rolconfig IS NOT NULL)
   ) OR EXISTS (
     SELECT 1 FROM pg_auth_members m
-    WHERE m.member IN (SELECT oid FROM pg_roles WHERE rolname IN ('nusantara_mf02_migrator','nusantara_mf02_test'))
-       OR m.roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('nusantara_mf02_migrator','nusantara_mf02_test'))
+    WHERE m.member IN (SELECT oid FROM pg_roles WHERE rolname IN ('nusantara_mf02_migrator','nusantara_mf02_test','nusantara_mf02_lock_owner'))
+       OR m.roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('nusantara_mf02_migrator','nusantara_mf02_test','nusantara_mf02_lock_owner'))
+  ) OR EXISTS (
+    SELECT 1 FROM pg_roles r WHERE r.rolname='nusantara_mf02_lock_owner'
+      AND (r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
+        OR r.rolreplication OR r.rolbypassrls OR r.rolinherit OR r.rolconfig IS NOT NULL)
   ) THEN RAISE EXCEPTION 'MF-02 disposable bootstrap failed: role security assertion'; END IF;
 END
 $$;

@@ -204,93 +204,57 @@ class SqlAlchemyInsightRepository:
         )
         return row_context == active_context and row_provenance == expected_provenance
 
-    def _lock_and_validate_product(self, db, snapshot) -> None:
-        row = db.execute(text('''
-            SELECT p.id, p.name, p."userId", p."datasetId", d.type::text,
-                   d."ownerUserId", d.status::text
-            FROM "Product" p
-            JOIN "Dataset" d ON d.id=p."datasetId" AND d."ownerUserId"=p."userId"
-            WHERE p.id=:product_id AND p."userId"=:owner_user_id
-            FOR UPDATE OF p, d
-        '''), {
-            "product_id": snapshot.product.sales_product_id,
-            "owner_user_id": snapshot.product.owner_user_id,
-        }).fetchone()
-        if not row:
-            raise CanonicalInsightError("PRODUCT_NOT_FOUND", "Sales Product tidak ditemukan saat persistensi", 404)
-        if (
-            row[0] != snapshot.product.sales_product_id
-            or row[1] != snapshot.product.name
-            or row[2] != snapshot.product.owner_user_id
-            or row[3] != snapshot.product.sales_dataset_id
-            or row[4] != "SALES"
-            or row[5] != snapshot.product.owner_user_id
-            or row[6] != "PROCESSED"
-        ):
-            raise CanonicalInsightError("GENERATION_INPUT_CHANGED", "Kepemilikan, identitas, atau status Dataset berubah selama generasi", 409)
+    def _lock_and_validate_inputs(self, db, snapshot) -> None:
+        """Lock and validate all fingerprint sources through the outer transaction.
 
-    def _lock_and_validate_mapping(self, db, snapshot) -> None:
+        PostgreSQL requires UPDATE privilege for row-locking SELECTs. The runtime
+        role deliberately has no UPDATE privilege on source tables, so a single
+        reviewed SECURITY DEFINER function performs the same locks under a
+        NOLOGIN owner with column-limited privileges. It returns only a status,
+        never source rows.
+        """
+        product = snapshot.product
         mapping = snapshot.mapping
-        if snapshot.scope == "SALES_ONLY":
-            if mapping is not None:
-                raise CanonicalInsightError("MAPPING_SCOPE_CONFLICT", "SALES_ONLY tidak boleh membawa mapping", 409)
+        payload = {
+            "frequency": snapshot.frequency,
+            "scope": snapshot.scope,
+            "product": {
+                "id": product.sales_product_id,
+                "name": product.name,
+                "owner_user_id": product.owner_user_id,
+                "sales_dataset_id": product.sales_dataset_id,
+            },
+            "mapping": None if mapping is None else {
+                "id": mapping.product_mapping_id,
+                "owner_user_id": mapping.owner_user_id,
+                "review_product_id": mapping.review_product_id,
+                "sales_product_id": mapping.sales_product_id,
+                "review_dataset_id": mapping.review_dataset_id,
+                "sales_dataset_id": mapping.sales_dataset_id,
+                "version": mapping.version,
+                "status": mapping.status,
+                "validated_at": mapping.validated_at.isoformat() if mapping.validated_at else None,
+            },
+        }
+        status = db.execute(
+            text("SELECT public.mf02_lock_insight_inputs(CAST(:snapshot AS jsonb))"),
+            {"snapshot": json.dumps(payload, separators=(",", ":"))},
+        ).scalar_one()
+        if status == "OK":
             return
-        if snapshot.scope != "MAPPED_COMBINED" or mapping is None:
+        if status == "PRODUCT_NOT_FOUND":
+            raise CanonicalInsightError("PRODUCT_NOT_FOUND", "Sales Product tidak ditemukan saat persistensi", 404)
+        if status == "MAPPING_CONTEXT_REQUIRED":
             raise CanonicalInsightError("MAPPING_CONTEXT_REQUIRED", "MAPPED_COMBINED memerlukan mapping tervalidasi", 409)
-        row = db.execute(text('''
-            SELECT m.id, m."ownerUserId", m."reviewProductId", m."salesProductId",
-                   m."reviewDatasetId", m."salesDatasetId", m.version,
-                   m."lastValidatedAt", m.status::text, m."lastValidatedByUserId",
-                   rp."userId", rp."datasetId", rd."ownerUserId", rd.type::text, rd.status::text,
-                   sp."userId", sp."datasetId", sd."ownerUserId", sd.type::text, sd.status::text
-            FROM "ProductMapping" m
-            JOIN "Product" rp ON rp.id=m."reviewProductId"
-            JOIN "Dataset" rd ON rd.id=rp."datasetId"
-            JOIN "Product" sp ON sp.id=m."salesProductId"
-            JOIN "Dataset" sd ON sd.id=sp."datasetId"
-            WHERE m.id=:mapping_id
-            FOR UPDATE OF m, rp, rd
-        '''), {"mapping_id": mapping.product_mapping_id}).fetchone()
-        expected = (
-            mapping.product_mapping_id, mapping.owner_user_id, mapping.review_product_id,
-            mapping.sales_product_id, mapping.review_dataset_id, mapping.sales_dataset_id,
-            mapping.version, mapping.validated_at, "VALIDATED",
-        )
-        actual = tuple(row[:9]) if row else None
-        if (
-            actual != expected
-            or row[9] is None
-            or row[10] != mapping.owner_user_id
-            or row[11] != mapping.review_dataset_id
-            or row[12] != mapping.owner_user_id
-            or row[13] != "REVIEW"
-            or row[14] != "PROCESSED"
-            or row[15] != mapping.owner_user_id
-            or row[16] != mapping.sales_dataset_id
-            or row[17] != mapping.owner_user_id
-            or row[18] != "SALES"
-            or row[19] != "PROCESSED"
-        ):
+        if status == "MAPPING_SCOPE_CONFLICT":
+            raise CanonicalInsightError("MAPPING_SCOPE_CONFLICT", "SALES_ONLY tidak boleh membawa mapping", 409)
+        if status == "MAPPING_NOT_VALID":
             raise CanonicalInsightError("MAPPING_NOT_VALID", "ProductMapping berubah atau tidak lagi tervalidasi", 409)
-
-    def _lock_fingerprint_inputs(self, db, snapshot):
-        """Freeze rows consumed by the refreshed fingerprint through commit."""
-        params = {"product_id": snapshot.product.sales_product_id, "frequency": snapshot.frequency}
-        db.execute(text('SELECT id FROM "Sales" WHERE "productId"=:product_id FOR SHARE'), params).fetchall()
-        db.execute(text('''
-            SELECT id FROM "Prediction"
-            WHERE "productId"=:product_id AND freq=CAST(:frequency AS "ForecastFrequency")
-            FOR SHARE
-        '''), params).fetchall()
-        db.execute(text('''
-            SELECT id FROM "ForecastModelSelection"
-            WHERE "productId"=:product_id AND frequency=:frequency
-            FOR SHARE
-        '''), params).fetchall()
-        if snapshot.mapping is not None:
-            review_params = {"product_id": snapshot.mapping.review_product_id}
-            db.execute(text('SELECT id FROM "Review" WHERE "productId"=:product_id FOR SHARE'), review_params).fetchall()
-            db.execute(text('SELECT id FROM "KeywordSummary" WHERE "productId"=:product_id FOR SHARE'), review_params).fetchall()
+        raise CanonicalInsightError(
+            "GENERATION_INPUT_CHANGED",
+            "Kepemilikan, identitas, atau status data berubah selama generasi",
+            409,
+        )
 
     def _deactivate_context(self, db, active_context, *, except_id=None):
         mapping_clause = '"productMappingId"=:mapping_id' if active_context["product_mapping_id"] else '"productMappingId" IS NULL'
@@ -385,9 +349,7 @@ class SqlAlchemyInsightRepository:
     def _run_lifecycle(self, db, record, active_context, snapshot, validate_fingerprint):
         self._validate_candidate(record, active_context, snapshot)
         db.execute(self.context_lock_sql, {"lock_key": self._context_lock_key(active_context)})
-        self._lock_and_validate_product(db, snapshot)
-        self._lock_and_validate_mapping(db, snapshot)
-        self._lock_fingerprint_inputs(db, snapshot)
+        self._lock_and_validate_inputs(db, snapshot)
         current_snapshot = validate_fingerprint()
         if build_generation_key(current_snapshot) != record["generation_key"]:
             raise CanonicalInsightError("GENERATION_INPUT_CHANGED", "Fingerprint sumber berubah selama generasi Insight", 409)
@@ -421,9 +383,7 @@ class SqlAlchemyInsightRepository:
 
     def _reuse_conflict_winner(self, db, record, active_context, snapshot, validate_fingerprint):
         db.execute(self.context_lock_sql, {"lock_key": self._context_lock_key(active_context)})
-        self._lock_and_validate_product(db, snapshot)
-        self._lock_and_validate_mapping(db, snapshot)
-        self._lock_fingerprint_inputs(db, snapshot)
+        self._lock_and_validate_inputs(db, snapshot)
         current_snapshot = validate_fingerprint()
         if build_generation_key(current_snapshot) != record["generation_key"]:
             raise CanonicalInsightError("GENERATION_INPUT_CHANGED", "Fingerprint sumber berubah saat konflik persistensi", 409)

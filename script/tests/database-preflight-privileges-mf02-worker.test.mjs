@@ -20,6 +20,7 @@ const types = [
   "DatasetProcessingStageStatus", "DownstreamAttemptKind", "DownstreamAttemptStatus",
   "InsightScope", "NotificationOutboxEventType", "NotificationOutboxStatus",
 ];
+const publicTypes = [...types, "ForecastFrequency"];
 const updateColumns = {
   DatasetProcessingStage: ["status", "attemptCount", "retryCycle", "workerToken", "leaseExpiresAt", "heartbeatAt", "startedAt", "completedAt", "nextAttemptAt", "errorCategory", "updatedAt"],
   DatasetProcessingStageAttempt: ["status", "terminal", "finishedAt", "errorCategory"],
@@ -28,6 +29,16 @@ const updateColumns = {
 };
 const tablePrivileges = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN"];
 const columnPrivileges = ["SELECT", "INSERT", "UPDATE", "REFERENCES"];
+const lockSelectColumns = {
+  Product: ["id", "name", "userId", "datasetId"],
+  Dataset: ["id", "ownerUserId", "type", "status"],
+  ProductMapping: ["id", "ownerUserId", "reviewProductId", "salesProductId", "reviewDatasetId", "salesDatasetId", "version", "lastValidatedAt", "status", "lastValidatedByUserId"],
+  Sales: ["id", "productId"],
+  Prediction: ["id", "productId", "freq"],
+  ForecastModelSelection: ["id", "productId", "frequency"],
+  Review: ["id", "productId"],
+  KeywordSummary: ["id", "productId"],
+};
 
 function makeSnapshot() {
   const snapshot = {
@@ -35,16 +46,23 @@ function makeSnapshot() {
     identity: [{ database_name: target.database, role_name: target.role, session_role_name: target.role, server_address: target.host, server_port: target.port, schema_name: target.schema, server_version_num: target.serverVersionNum }],
     databases: [{ database_name: target.database, owner_name: "juchase", allow_connections: true, can_connect: true, can_create: false, can_create_temp: false }],
     schemas: [
-      { schema_name: "public", owner_name: "postgres", can_use: true, can_create: false },
-      { schema_name: "pg_catalog", owner_name: "postgres", can_use: true, can_create: false },
-      { schema_name: "information_schema", owner_name: "postgres", can_use: true, can_create: false },
+      { schema_name: "public", owner_name: "postgres", can_use: true, can_create: false, lock_owner_can_use: true, lock_owner_can_create: false },
+      { schema_name: "pg_catalog", owner_name: "postgres", can_use: true, can_create: false, lock_owner_can_use: true, lock_owner_can_create: false },
+      { schema_name: "information_schema", owner_name: "postgres", can_use: true, can_create: false, lock_owner_can_use: true, lock_owner_can_create: false },
     ],
     relations: [],
     columns: [],
-    types: types.map((type_name) => ({ type_name, owner_name: "juchase", type_kind: "e", can_use: true })),
+    types: publicTypes.map((type_name) => ({ type_name, owner_name: "juchase", type_kind: "e", can_use: types.includes(type_name) })),
     sequences: [],
-    functions: [],
-    roles: [target.role, target.migrationRole].map((role_name) => ({
+    functions: [{ function_name: target.lockFunction, owner_name: target.lockFunctionOwner,
+      security_definer: true, function_settings: ["search_path=pg_catalog"], language_name: "plpgsql",
+      can_execute: true, lock_owner_can_execute: true, public_execute: false, runtime_direct_execute: true,
+      runtime_execute_grantable: false, runtime_execute_grantor: "postgres" }],
+    lockOwnerPrivileges: [],
+    lockOwnerRelations: [],
+    lockOwnerTypes: publicTypes.map((type_name) => ({ type_name, can_use: type_name === "ForecastFrequency" })),
+    lockOwnerOwnedObjects: [{ class_name: "pg_proc", is_approved_function: true }],
+    roles: [target.role, target.migrationRole, target.lockFunctionOwner].map((role_name) => ({
       role_name, can_login: true, is_superuser: false,
       can_create_database: false, can_create_role: false, can_replicate: false,
       bypasses_rls: false, inherits_roles: false, role_settings: null,
@@ -54,7 +72,7 @@ function makeSnapshot() {
       public_execute: false, runtime_execute: false, non_owner_execute: false }],
     policies: [],
     acls: [],
-    catalogAccess: ["pg_database", "pg_namespace", "pg_class", "pg_attribute", "pg_type", "pg_proc", "pg_roles", "pg_auth_members", "pg_policy", "pg_policies", "pg_trigger", "pg_default_acl"].map((catalog_name) => ({ catalog_name, can_read: true })),
+    catalogAccess: ["pg_database", "pg_namespace", "pg_class", "pg_attribute", "pg_type", "pg_proc", "pg_roles", "pg_auth_members", "pg_policy", "pg_policies", "pg_trigger", "pg_default_acl", "pg_shdepend"].map((catalog_name) => ({ catalog_name, can_read: true })),
     triggers: [],
   };
   for (const table_name of tables) {
@@ -77,10 +95,42 @@ function makeSnapshot() {
       }
     }
   }
+  snapshot.roles.find((role) => role.role_name === target.lockFunctionOwner).can_login = false;
+  for (const table_name of Object.keys(lockSelectColumns)) {
+    for (const privilege_name of tablePrivileges) {
+      snapshot.lockOwnerRelations.push({ table_name, privilege_name, allowed: false });
+    }
+  }
+  for (const [table_name, selected] of Object.entries(lockSelectColumns)) {
+    for (const column_name of [...new Set([...selected, "unneededColumn"])]) {
+      for (const privilege_name of columnPrivileges) {
+        const allowed = (privilege_name === "SELECT" && selected.includes(column_name))
+          || (privilege_name === "UPDATE" && column_name === "id");
+        snapshot.lockOwnerPrivileges.push({ table_name, column_name, privilege_name, allowed });
+      }
+      if (column_name !== "unneededColumn" && column_name !== "id") {
+        snapshot.acls.push({ object_type: "column", object_name: `${table_name}.${column_name}`,
+          owner_name: "juchase", grantee_name: target.lockFunctionOwner,
+          grantor_name: "postgres", privilege_type: "SELECT", is_grantable: false });
+      }
+    }
+    snapshot.acls.push({ object_type: "column", object_name: `${table_name}.id`, owner_name: "juchase",
+      grantee_name: target.lockFunctionOwner, grantor_name: "postgres", privilege_type: "SELECT", is_grantable: false });
+    snapshot.acls.push({ object_type: "column", object_name: `${table_name}.id`, owner_name: "juchase",
+      grantee_name: target.lockFunctionOwner, grantor_name: "postgres", privilege_type: "UPDATE", is_grantable: false });
+  }
+  snapshot.acls.push(
+    { object_type: "type", object_name: "ForecastFrequency", owner_name: "juchase",
+      grantee_name: target.lockFunctionOwner, grantor_name: "postgres", privilege_type: "USAGE", is_grantable: false },
+    { object_type: "function", object_name: target.lockFunction, owner_name: target.lockFunctionOwner,
+      grantee_name: target.lockFunctionOwner, grantor_name: target.lockFunctionOwner, privilege_type: "EXECUTE", is_grantable: false },
+    { object_type: "function", object_name: target.lockFunction, owner_name: target.lockFunctionOwner,
+      grantee_name: target.role, grantor_name: "postgres", privilege_type: "EXECUTE", is_grantable: false },
+  );
   return snapshot;
 }
 
-const queryNames = ["identity", "databases", "schemas", "relations", "columns", "types", "sequences", "functions", "roles", "memberships", "migrationFunctionDefaults", "acls", "catalogAccess", "policies", "triggers"];
+const queryNames = ["identity", "databases", "schemas", "relations", "columns", "types", "sequences", "functions", "lockOwnerPrivileges", "lockOwnerRelations", "lockOwnerTypes", "lockOwnerOwnedObjects", "roles", "memberships", "migrationFunctionDefaults", "acls", "catalogAccess", "policies", "triggers"];
 
 function fakeAdapter(snapshot = makeSnapshot(), overrides = {}) {
   return {
@@ -110,7 +160,7 @@ test("complete worker target privilege snapshot passes through catalog adapter",
   assert.equal(result.status, "PASS");
   assert.deepEqual(seen.map(({ name }) => name), queryNames);
   assert.ok(seen.every(({ sql }) => /^SELECT/.test(sql.trim())));
-  assert.deepEqual(seen.find(({ name }) => name === "roles").parameters, [target.role, target.migrationRole]);
+  assert.deepEqual(seen.find(({ name }) => name === "roles").parameters, [target.role, target.migrationRole, target.lockFunctionOwner]);
   assert.deepEqual(seen.find(({ name }) => name === "migrationFunctionDefaults").parameters, [target.role, target.migrationRole]);
   assert.match(seen.find(({ name }) => name === "migrationFunctionDefaults").sql, /defaclnamespace\s*=\s*0/);
   assert.match(seen.find(({ name }) => name === "types").sql, /t\.typelem\s*=\s*0/,
@@ -180,13 +230,70 @@ test("global migration function defaults and post-migration function ACLs are di
     const snapshot = makeSnapshot();
     snapshot.functions.push({ function_name: "mf02_guard()", owner_name: target.migrationRole,
       can_execute: true, public_execute: false, runtime_direct_execute: true });
-    return rejected(snapshot, /direct runtime function EXECUTE/);
+      return rejected(snapshot, /unexpected effective function EXECUTE/);
   });
   await t.test("function without PUBLIC or runtime EXECUTE passes", async () => {
     const snapshot = makeSnapshot();
     snapshot.functions.push({ function_name: "mf02_guard()", owner_name: target.migrationRole,
       can_execute: false, public_execute: false, runtime_direct_execute: false });
     assert.equal((await verifyWorkerDatabasePreflight(fakeAdapter(snapshot), target)).status, "PASS");
+  });
+  await t.test("only the exact reviewed lock function may be executable by runtime", () => {
+    const snapshot = makeSnapshot();
+    snapshot.functions.push({ function_name: "public.mf02_lock_insight_inputs(text)", owner_name: target.lockFunctionOwner,
+      can_execute: true, public_execute: false, runtime_direct_execute: true,
+      runtime_execute_grantable: false, runtime_execute_grantor: "postgres" });
+    return rejected(snapshot, /function owner is outside/);
+  });
+  await t.test("approved function owner, grantor, and grant option are exact", async (t) => {
+    await t.test("wrong owner rejected", () => {
+      const snapshot = makeSnapshot();
+      snapshot.functions[0].owner_name = target.migrationRole;
+      return rejected(snapshot, /function owner is outside/);
+    });
+    await t.test("wrong grantor rejected", () => {
+      const snapshot = makeSnapshot();
+      snapshot.functions[0].runtime_execute_grantor = "unknown_grantor";
+      return rejected(snapshot, /approved lock function EXECUTE contract/);
+    });
+    await t.test("grant option rejected", () => {
+      const snapshot = makeSnapshot();
+      snapshot.functions[0].runtime_execute_grantable = true;
+      return rejected(snapshot, /approved lock function EXECUTE contract/);
+    });
+    await t.test("unsafe function configuration rejected", () => {
+      const snapshot = makeSnapshot();
+      snapshot.functions[0].function_settings = ["search_path=public"];
+      return rejected(snapshot, /approved lock function EXECUTE contract/);
+    });
+  });
+  await t.test("lock owner cannot receive source privileges outside its exact column list", () => {
+    const snapshot = makeSnapshot();
+    snapshot.lockOwnerPrivileges.find((row) => row.table_name === "Product" && row.column_name === "unneededColumn" && row.privilege_name === "UPDATE").allowed = true;
+    return rejected(snapshot, /effective lock-owner privilege/);
+  });
+  await t.test("lock owner cannot receive table-level or extra type privileges", async (t) => {
+    await t.test("table-level UPDATE rejected", () => {
+      const snapshot = makeSnapshot();
+      snapshot.lockOwnerRelations[0].allowed = true;
+      return rejected(snapshot, /lock function owner has table-level privilege/);
+    });
+    await t.test("non-required enum USAGE rejected", () => {
+      const snapshot = makeSnapshot();
+      snapshot.lockOwnerTypes.find((row) => row.type_name === "InsightScope").can_use = true;
+      return rejected(snapshot, /effective lock-owner type privilege/);
+    });
+  });
+  await t.test("lock owner must own exactly the one reviewed function", () => {
+    const snapshot = makeSnapshot();
+    snapshot.lockOwnerOwnedObjects.push({ class_name: "pg_class", is_approved_function: false });
+    return rejected(snapshot, /must own only the exact approved function/);
+  });
+  await t.test("lock owner role membership is rejected", () => {
+    const snapshot = makeSnapshot();
+    snapshot.memberships.push({ root_role: target.lockFunctionOwner, member_role: target.lockFunctionOwner,
+      granted_role: "unexpected_role", inherit_option: false, set_option: false, admin_option: false });
+    return rejected(snapshot, /lock-owner role has direct\/reverse membership/);
   });
 });
 
@@ -505,6 +612,7 @@ test("pg_database_owner is accepted only for public when the database owner is a
 
   await t.test("public schema pg_database_owner ownership and grantor are accepted for runtime USAGE", async () => {
     const snapshot = makeSnapshot();
+    const initialAclCount = snapshot.acls.length;
     snapshot.schemas[0].owner_name = "pg_database_owner";
     snapshot.databases[0].owner_name = "juchase";
     snapshot.acls.push(
@@ -513,7 +621,7 @@ test("pg_database_owner is accepted only for public when the database owner is a
     );
     const result = await verifyWorkerDatabasePreflight(fakeAdapter(snapshot), target);
     assert.equal(result.status, "PASS");
-    assert.equal(result.checkedAclEntries, 2);
+    assert.equal(result.checkedAclEntries, initialAclCount + 2);
   });
 
   await t.test("pg_database_owner grantor is not accepted for non-public ACL objects", () => {

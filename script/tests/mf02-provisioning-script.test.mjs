@@ -5,6 +5,9 @@ import test from "node:test";
 import { MF02_INTEGRATION_TARGET } from "../../lib/mf02-integration-target.mjs";
 
 const source = readFileSync(new URL("../provision-mf02-test-role.sql", import.meta.url), "utf8");
+const lockFunctionStart = source.indexOf("CREATE OR REPLACE FUNCTION public.mf02_lock_insight_inputs");
+const lockFunctionEnd = source.indexOf("$mf02_lock_insight_inputs$;", lockFunctionStart);
+const lockFunction = source.slice(lockFunctionStart, lockFunctionEnd + "$mf02_lock_insight_inputs$;".length);
 
 test("provisioning checks the exact endpoint before any role or privilege change", () => {
   assert.match(source, /\\set ON_ERROR_STOP on/);
@@ -33,7 +36,12 @@ test("reruns reuse only a non-admin non-owner role without membership", () => {
   assert.match(source, /existing runtime role has membership/);
   assert.match(source, /existing runtime role owns target objects/);
   assert.match(source, /NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT/);
-  assert.doesNotMatch(source, /^\s*REVOKE\b/im, "no broad standalone privilege revokes");
+  assert.match(source, /CREATE ROLE nusantara_mf02_lock_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE/);
+  assert.match(source, /GRANT UPDATE \(id\) ON TABLE[\s\S]*?TO nusantara_mf02_lock_owner/);
+  assert.match(source, /REVOKE CREATE ON SCHEMA public FROM nusantara_mf02_lock_owner/);
+  assert.match(source, /REVOKE EXECUTE ON FUNCTION public\.mf02_lock_insight_inputs\(jsonb\) FROM PUBLIC/);
+  assert.doesNotMatch(source, /REVOKE\s+(?:ALL|CONNECT|CREATE|TEMPORARY|EXECUTE)\s+ON\s+(?:DATABASE|SCHEMA|ALL FUNCTIONS|ALL TABLES)[\s\S]{0,100}FROM\s+(?!PUBLIC\b|nusantara_mf02_lock_owner\b)/i,
+    "cleanup remains limited to PUBLIC on the exact helper and the dedicated helper role");
   assert.equal((source.match(/EXECUTE format\('REVOKE USAGE ON TYPE %I\.%I FROM PUBLIC', 'public', item\.typname\)/g) ?? []).length, 1,
     "only the target public-schema type ACL cleanup is allowed");
 });
@@ -48,7 +56,63 @@ test("final SQL assertions validate effective privilege boundaries without touch
   assert.match(source, /x\.grantee = 0 AND x\.privilege_type = 'EXECUTE'/);
   assert.match(source, /x\.grantee = \(SELECT oid FROM pg_roles WHERE rolname = 'nusantara_mf02_test'\)/);
   assert.match(source, /runtime role has database privilege outside the target/);
+  assert.match(source, /public\.mf02_lock_insight_inputs\(jsonb\)/);
+  assert.match(source, /approved source lock function definition is invalid/);
+  assert.match(source, /lock owner column privilege set is invalid/);
+  assert.match(source, /MF-02 approved source lock function ACL is invalid/);
   assert.doesNotMatch(source, /^\s*(INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|TRUNCATE|ALTER\s+TABLE|DROP\s+TABLE)\b/im);
+});
+
+test("the exact SECURITY DEFINER lock function preserves the producer lock set without exposing rows", () => {
+  assert.ok(lockFunctionStart > source.indexOf("SET ROLE nusantara_mf02_lock_owner"));
+  assert.ok(lockFunctionEnd > lockFunctionStart);
+  assert.match(lockFunction, /SECURITY DEFINER/);
+  assert.match(lockFunction, /SET search_path = pg_catalog/);
+  assert.doesNotMatch(lockFunction, /EXECUTE\s+format|EXECUTE\s+p_snapshot/i, "the body must not use dynamic SQL");
+  assert.match(lockFunction, /RETURNS text/);
+  for (const relation of ["Product", "Dataset", "ProductMapping"]) {
+    assert.match(lockFunction, new RegExp(`public\\.\\"${relation}\\"`));
+  }
+  assert.match(lockFunction, /FOR UPDATE OF p, d/);
+  assert.match(lockFunction, /FOR UPDATE OF m, rp, rd/);
+  for (const relation of ["Sales", "Prediction", "ForecastModelSelection"]) {
+    assert.match(lockFunction, new RegExp(`public\\.\\"${relation}\\"[\\s\\S]*?FOR SHARE`));
+  }
+  for (const relation of ["Review", "KeywordSummary"]) {
+    assert.match(lockFunction, new RegExp(`public\\.\\"${relation}\\"[\\s\\S]*?FOR SHARE`));
+  }
+  assert.match(lockFunction, /RETURN 'PRODUCT_NOT_FOUND'/);
+  assert.match(lockFunction, /RETURN 'GENERATION_INPUT_CHANGED'/);
+  assert.match(lockFunction, /RETURN 'MAPPING_NOT_VALID'/);
+  assert.match(lockFunction, /RETURN 'OK'/);
+  assert.doesNotMatch(lockFunction, /RETURN QUERY|RETURNS SETOF|RETURNS TABLE/i,
+    "only a validation status is returned; source rows are not exposed");
+  assert.match(source, /GRANT EXECUTE ON FUNCTION public\.mf02_lock_insight_inputs\(jsonb\) TO nusantara_mf02_test/);
+  assert.doesNotMatch(source, /GRANT\s+UPDATE\s*\([^)]*\)\s+ON TABLE\s+public\."(?:Product|Dataset|ProductMapping|Sales|Prediction|ForecastModelSelection|Review|KeywordSummary)"\s+TO nusantara_mf02_test/i,
+    "runtime receives no source-table UPDATE grant");
+});
+
+test("mapping lock input requires an integral bounded version and maps invalid timestamps to MAPPING_NOT_VALID", () => {
+  assert.match(lockFunction, /v_mapping_version_numeric numeric/);
+  assert.match(lockFunction, /v_mapping_version_numeric := \(v_mapping->>'version'\)::numeric/);
+  assert.match(lockFunction, /v_mapping_version_numeric <> trunc\(v_mapping_version_numeric\)/);
+  assert.match(lockFunction, /v_mapping_version_numeric < 1/);
+  assert.match(lockFunction, /v_mapping_version_numeric > 2147483647/);
+  assert.match(lockFunction, /v_mapping_version := v_mapping_version_numeric::integer/);
+  const versionBlock = lockFunction.slice(
+    lockFunction.indexOf("v_mapping_version_numeric :="),
+    lockFunction.indexOf("v_mapping_status :="),
+  );
+  assert.match(versionBlock, /EXCEPTION[\s\S]*?RETURN 'MAPPING_NOT_VALID'/);
+
+  const timestampBlock = lockFunction.slice(
+    lockFunction.indexOf("v_mapping_validated_at := NULLIF"),
+    lockFunction.indexOf("IF length(v_mapping_id)"),
+  );
+  assert.match(timestampBlock, /EXCEPTION[\s\S]*?invalid_datetime_format/);
+  assert.match(timestampBlock, /invalid_text_representation/);
+  assert.match(timestampBlock, /datetime_field_overflow/);
+  assert.match(timestampBlock, /RETURN 'MAPPING_NOT_VALID'/);
 });
 
 
@@ -78,7 +142,8 @@ test("diagnoses type ACL source before idempotently revoking only target PUBLIC 
   assert.match(cleanup, /'public', item\.typname/);
   assert.doesNotMatch(cleanup, /REVOKE\s+USAGE\s+ON\s+TYPE\s+%I\.%I\s+FROM\s+(?!PUBLIC\b)/i,
     "cleanup must not revoke from named roles");
-  assert.equal((source.match(/t\.typelem\s*=\s*0/g) ?? []).length, 4,
+  const typePrivilegeSection = source.slice(diagnosticStart, source.indexOf("MF-02 runtime sequence privilege", diagnosticStart));
+  assert.equal((typePrivilegeSection.match(/t\.typelem\s*=\s*0/g) ?? []).length, 4,
     "diagnostic, source gate, cleanup, and strict assertion all exclude array rows");
   assert.match(source, /GRANT USAGE ON TYPE[\s\S]*?public\."NotificationOutboxStatus"[\s\S]*?TO nusantara_mf02_test;/,
     "the ten approved runtime enum grants remain present");

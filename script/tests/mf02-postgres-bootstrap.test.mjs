@@ -11,6 +11,10 @@ const triggerProof = read("./mf02-trigger-dml-proof.sql");
 const finalVerify = read("../verify-mf02-disposable-postgres.sql");
 const suiteRunner = read("../run-mf02-postgres-e2e-suites.sh");
 const targetLoader = read("../../lib/mf02-integration-target.mjs");
+const producerIntegration = read("../../ai-service/app/tests/test_insight_outbox_producer_integration.py");
+const dispatcherIntegration = read("../../ai-service/app/tests/test_notification_outbox_dispatcher_integration.py");
+const materializerIntegration = read("../../ai-service/app/tests/test_notification_outbox_materializer_integration.py");
+const pythonTarget = read("../../ai-service/app/tests/mf02_test_target.py");
 
 test("workflow validates develop pull requests and manual dispatch with read-only scope and disposable PostgreSQL 18.2", () => {
   assert.match(workflow, /on:\s*\n\s+pull_request:\s*\n\s+branches:\s*\n\s+- develop\s*\n\s+workflow_dispatch:/);
@@ -31,14 +35,41 @@ test("bootstrap gates the disposable server before mutations and scopes ACL chan
   assert.ok(gate >= 0 && firstMutation > gate);
   assert.match(bootstrap, /current_setting\('server_version_num'\)::integer IS DISTINCT FROM 180002/);
   assert.match(bootstrap, /host\(inet_server_addr\(\)\).*mf02\.expected_server_address/);
+  assert.match(bootstrap, /rolname=session_user AND rolsuper/,
+    "bootstrap requires its verified postgres login to have SET ROLE authority");
   assert.match(bootstrap, /FROM pg_database LOOP[\s\S]*?REVOKE CONNECT, CREATE, TEMPORARY ON DATABASE %I FROM PUBLIC/);
   assert.doesNotMatch(bootstrap, /^\s*REVOKE\b.*\b(?:nusantara_mf02_test|nusantara_mf02_migrator)\b/im);
   assert.match(bootstrap, /CREATE DATABASE nusantarainsight_ai_test OWNER postgres/);
+  assert.match(bootstrap, /CREATE ROLE nusantara_mf02_lock_owner NOLOGIN NOSUPERUSER NOCREATEDB/);
+  assert.match(bootstrap, /'nusantara_mf02_lock_owner'\)\s*\)/);
+  assert.match(bootstrap, /has_database_privilege\('nusantara_mf02_lock_owner', d\.oid, 'CREATE'\)/);
+  assert.match(bootstrap, /has_database_privilege\('nusantara_mf02_lock_owner', d\.oid, 'TEMPORARY'\)/);
   assert.match(bootstrap, /GRANT CONNECT ON DATABASE nusantarainsight_ai_test TO nusantara_mf02_test/);
   assert.match(bootstrap, /GRANT CONNECT, TEMPORARY ON DATABASE nusantarainsight_ai_test TO nusantara_mf02_migrator/);
   assert.match(bootstrap, /GRANT USAGE, CREATE ON SCHEMA public TO nusantara_mf02_migrator/);
   assert.match(bootstrap, /ALTER DEFAULT PRIVILEGES FOR ROLE nusantara_mf02_migrator REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC/);
   assert.ok(bootstrap.indexOf("ALTER DEFAULT PRIVILEGES") < workflow.indexOf("prisma migrate deploy"));
+});
+
+test("runtime provisioning is invoked by verified postgres superuser without role membership shortcuts", () => {
+  const provisionStep = workflow.indexOf("- name: Provision runtime DML allowlist");
+  const nextStep = workflow.indexOf("\n      - name:", provisionStep + 1);
+  assert.ok(provisionStep >= 0 && nextStep > provisionStep);
+  const invocation = workflow.slice(provisionStep, nextStep);
+  assert.match(invocation, /--username=postgres/);
+  assert.match(invocation, /--dbname=nusantarainsight_ai_test < script\/provision-mf02-test-role\.sql/);
+  assert.match(runtimeProvision, /session_user <> 'postgres' OR current_user <> 'postgres'/);
+  assert.match(runtimeProvision, /rolname=session_user AND rolsuper/);
+
+  const roleSwitch = runtimeProvision.indexOf("SET ROLE nusantara_mf02_lock_owner;");
+  const roleReset = runtimeProvision.indexOf("RESET ROLE;", roleSwitch);
+  assert.ok(roleSwitch > runtimeProvision.indexOf("BEGIN;"));
+  assert.ok(roleReset > roleSwitch);
+  assert.match(bootstrap, /m\.member IN \(SELECT oid FROM pg_roles WHERE rolname IN \('nusantara_mf02_migrator','nusantara_mf02_test','nusantara_mf02_lock_owner'\)\)/);
+  for (const sql of [bootstrap, runtimeProvision]) {
+    assert.doesNotMatch(sql, /GRANT\s+(?:nusantara_mf02_lock_owner|nusantara_mf02_migrator|nusantara_mf02_test)\s+TO\s+(?:nusantara_mf02_lock_owner|nusantara_mf02_migrator|nusantara_mf02_test)/i,
+      "provisioning must not create role membership as a SET ROLE workaround");
+  }
 });
 
 test("cluster assertions use postgres while pg_default_acl is checked in the target database", () => {
@@ -161,6 +192,22 @@ test("seven integration suites use their opt-in flags in a serial fail-fast runn
   assert.match(workflow, /Run the seven PostgreSQL integration suites serially/);
   assert.match(workflow, /if: always\(\)/);
   assert.match(workflow, /mf02-e2e-report\/summary\.md/);
+});
+
+test("Python suite target normalization is shared and independent of producer opt-in", () => {
+  assert.match(pythonTarget, /def normalize_database_url\(raw_url/);
+  assert.doesNotMatch(pythonTarget, /MF02_RUN_OUTBOX_INTEGRATION/);
+  for (const source of [producerIntegration, dispatcherIntegration, materializerIntegration]) {
+    assert.match(source, /from app\.tests\.mf02_test_target import EXPECTED, normalize_database_url/);
+    assert.match(source, /normalize_database_url\(raw_url\)|normalize_database_url\(os\.environ\.get\("DATABASE_URL"\)\)/);
+  }
+  for (const source of [dispatcherIntegration, materializerIntegration]) {
+    assert.doesNotMatch(source, /from app\.tests\.test_insight_outbox_producer_integration import/);
+    assert.match(source, /MF02_RUN_OUTBOX_(?:DISPATCHER|MATERIALIZER)_INTEGRATION/);
+    assert.match(source, /identity\["host"\] = urlsplit\((?:normalized_url|database_url)\)\.hostname/);
+  }
+  assert.match(producerIntegration, /MF02_RUN_OUTBOX_INTEGRATION/);
+  assert.match(producerIntegration, /identity\["host"\] = urlsplit\(database_url\)\.hostname/);
 });
 
 test("final catalog verifier checks migrations, all-database privileges, function ACL, triggers, and Prisma isolation", () => {

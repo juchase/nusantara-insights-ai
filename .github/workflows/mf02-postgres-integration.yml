@@ -87,6 +87,7 @@ jobs:
         run: |
           set -euo pipefail
           python -B -m unittest -v \
+            app.tests.test_canonical_insight_generator \
             app.tests.test_notification_outbox_dispatcher \
             app.tests.test_notification_outbox_materializer \
             app.tests.test_keyword_bulk_rebuild \

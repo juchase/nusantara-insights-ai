@@ -88,6 +88,8 @@ test("invalid authorized target contract fails before any connection", async (t)
     "runtime role listed as object owner": { ...target, allowedObjectOwners: ["juchase", target.role] },
     "migration role missing from object owners": { ...target, allowedObjectOwners: ["juchase", "postgres"] },
     "migration role equals runtime role": { ...target, migrationRole: target.role },
+    "wrong approved lock function": { ...target, lockFunction: "public.other(jsonb)" },
+    "lock owner added to general object allowlist": { ...target, allowedObjectOwners: [...target.allowedObjectOwners, target.lockFunctionOwner] },
     "non-loopback host": { ...target, host: "10.0.0.1" },
     "non-public schema": { ...target, schema: "private" },
     "non-integer port": { ...target, port: "5432" },

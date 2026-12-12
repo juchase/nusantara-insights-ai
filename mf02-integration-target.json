@@ -5,6 +5,8 @@
   "database": "nusantarainsight_ai_test",
   "role": "nusantara_mf02_test",
   "migrationRole": "nusantara_mf02_migrator",
+  "lockFunctionOwner": "nusantara_mf02_lock_owner",
+  "lockFunction": "public.mf02_lock_insight_inputs(jsonb)",
   "schema": "public",
   "serverVersionNum": 180002,
   "allowedDatabaseOwners": ["juchase", "postgres"],

@@ -134,7 +134,7 @@ class FakeDB:
 
     def execute(self, statement, params=None):
         self.statements.append(str(statement))
-        return types.SimpleNamespace(fetchone=lambda: self.row)
+        return types.SimpleNamespace(fetchone=lambda: self.row, scalar_one=lambda: "OK")
 
     def rollback(self):
         self.rollbacks += 1
@@ -387,9 +387,7 @@ class CanonicalGeneratorTests(unittest.TestCase):
                 return types.SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [])
 
         repository = canonical.SqlAlchemyInsightRepository()
-        repository._lock_and_validate_product = Mock()
-        repository._lock_and_validate_mapping = Mock()
-        repository._lock_fingerprint_inputs = Mock()
+        repository._lock_and_validate_inputs = Mock()
         repository._load_generation_row = Mock(return_value=None)
         db = InsertFailingDB()
         with self.assertRaisesRegex(RuntimeError, "injected atomic insert failure"):
@@ -471,21 +469,46 @@ class CanonicalGeneratorTests(unittest.TestCase):
         self.assertEqual(repository.persisted, [])
         self.assertEqual(repository.rollbacks, 1)
 
-    def test_transactional_product_revalidation_requires_processed_dataset(self):
+    def test_transactional_source_lock_uses_reviewed_function_and_returns_safe_status(self):
         deps, repository, _ = dependencies(scope="SALES_ONLY")
         canonical.generate_canonical_insight(
             FakeDB(), canonical.InsightGenerationInput("sales-1", "D", "SALES_ONLY", "owner-1"),
             dependencies=deps,
         )
         snapshot = repository.persisted[0]["generation_snapshot"]
-        db = FakeDB(row=(
-            "sales-1", "Produk", "owner-1", "sales-dataset-1", "SALES", "owner-1", "READY",
-        ))
-        with self.assertRaises(canonical.CanonicalInsightError) as raised:
-            canonical.SqlAlchemyInsightRepository()._lock_and_validate_product(db, snapshot)
+        class StatusDB(FakeDB):
+            def execute(self, statement, params=None):
+                self.statements.append(str(statement))
+                return types.SimpleNamespace(scalar_one=lambda: "GENERATION_INPUT_CHANGED")
 
+        db = StatusDB()
+        with self.assertRaises(canonical.CanonicalInsightError) as raised:
+            canonical.SqlAlchemyInsightRepository()._lock_and_validate_inputs(db, snapshot)
         self.assertEqual(raised.exception.code, "GENERATION_INPUT_CHANGED")
-        self.assertIn('d.status::text', db.statements[0])
+        self.assertEqual(db.statements, ["SELECT public.mf02_lock_insight_inputs(CAST(:snapshot AS jsonb))"])
+
+    def test_mapping_lock_function_status_preserves_mapping_conflict_contract(self):
+        deps, repository, _ = dependencies(mapping=make_mapping())
+        canonical.generate_canonical_insight(
+            FakeDB(), canonical.InsightGenerationInput("sales-1", "D", "MAPPED_COMBINED", "owner-1", "mapping-1"),
+            dependencies=deps,
+        )
+        snapshot = repository.persisted[0]["generation_snapshot"]
+        class StatusDB(FakeDB):
+            def execute(self, statement, params=None):
+                self.statements.append(str(statement))
+                self.params = params
+                return types.SimpleNamespace(scalar_one=lambda: "MAPPING_NOT_VALID")
+
+        db = StatusDB()
+        with self.assertRaises(canonical.CanonicalInsightError) as raised:
+            canonical.SqlAlchemyInsightRepository()._lock_and_validate_inputs(db, snapshot)
+        self.assertEqual((raised.exception.code, raised.exception.status_code), ("MAPPING_NOT_VALID", 409))
+        import json
+        payload = json.loads(db.params["snapshot"])
+        self.assertEqual(payload["scope"], "MAPPED_COMBINED")
+        self.assertEqual(payload["mapping"]["id"], "mapping-1")
+        self.assertEqual(payload["product"]["id"], "sales-1")
 
     def test_ambiguous_mapping_never_falls_back_to_sales_only(self):
         deps, repository, _ = dependencies()
@@ -893,9 +916,7 @@ class CanonicalGeneratorTests(unittest.TestCase):
 
         repository = canonical.SqlAlchemyInsightRepository()
         repository._run_lifecycle = Mock(side_effect=IntegrityError("insert", {}, RuntimeError("unique conflict")))
-        repository._lock_and_validate_product = Mock()
-        repository._lock_and_validate_mapping = Mock()
-        repository._lock_fingerprint_inputs = Mock()
+        repository._lock_and_validate_inputs = Mock()
         repository._load_generation_row = Mock(return_value=Row())
         db = FakeDB()
         reused = repository.persist_lifecycle(

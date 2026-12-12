@@ -16,13 +16,14 @@ import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from app.services.notification_outbox_materializer import materialize_notification_outbox
-from app.tests.test_insight_outbox_producer_integration import EXPECTED, _normalize_database_url
+from app.tests.mf02_test_target import EXPECTED, normalize_database_url
 
 
 MANIFEST_DIRECTORY = Path(tempfile.gettempdir()) / "nusantara-mf02-outbox-materializer-fixtures"
@@ -41,7 +42,7 @@ class NotificationOutboxMaterializerPostgreSQLTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         raw_url = os.environ.get("DATABASE_URL")
-        database_url = _normalize_database_url(raw_url)
+        database_url = normalize_database_url(raw_url)
         cls._had_database_url = "DATABASE_URL" in os.environ
         cls._previous_database_url = raw_url
         os.environ["DATABASE_URL"] = database_url
@@ -61,12 +62,15 @@ class NotificationOutboxMaterializerPostgreSQLTests(unittest.TestCase):
             event.listen(cls.engine, "connect", cls._set_public_search_path)
 
             with cls.engine.connect() as connection:
-                identity = connection.execute(text('''
+                identity = dict(connection.execute(text('''
                     SELECT current_database() AS database, current_user AS role,
                            host(inet_server_addr()) AS server_address, inet_server_port() AS port,
                            current_schema() AS schema,
                            current_setting('server_version_num')::integer AS server_version_num
-                ''')).mappings().one()
+                ''')).mappings().one())
+            # host is the DATABASE_URL endpoint; server_address is the
+            # PostgreSQL server address observed from the active connection.
+            identity["host"] = urlsplit(database_url).hostname
             if any(identity[key] != EXPECTED[key] for key in EXPECTED):
                 raise RuntimeError("Connected PostgreSQL identity is not the approved MF-02 test target")
             cls.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=cls.engine)

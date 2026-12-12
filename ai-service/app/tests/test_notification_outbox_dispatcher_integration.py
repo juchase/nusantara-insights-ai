@@ -18,6 +18,7 @@ from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -29,7 +30,7 @@ from app.services.notification_outbox_dispatcher import (
     recover_expired_notification_outbox,
 )
 from app.services.notification_outbox_materializer import materialize_notification_outbox
-from app.tests.test_insight_outbox_producer_integration import EXPECTED, _normalize_database_url
+from app.tests.mf02_test_target import EXPECTED, normalize_database_url
 
 
 MANIFEST_DIRECTORY = Path(tempfile.gettempdir()) / "nusantara-mf02-outbox-dispatcher-fixtures"
@@ -64,7 +65,7 @@ class NotificationOutboxDispatcherPostgreSQLTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         raw_url = os.environ.get("DATABASE_URL")
-        normalized_url = _normalize_database_url(raw_url)
+        normalized_url = normalize_database_url(raw_url)
         cls._had_database_url = "DATABASE_URL" in os.environ
         cls._previous_database_url = raw_url
         os.environ["DATABASE_URL"] = normalized_url
@@ -80,12 +81,15 @@ class NotificationOutboxDispatcherPostgreSQLTests(unittest.TestCase):
                     )):
                 raise RuntimeError("app.utils.db did not use the approved psycopg2 MF-02 test URL")
             with cls.engine.connect() as connection:
-                identity = connection.execute(text('''
+                identity = dict(connection.execute(text('''
                     SELECT current_database() AS database, current_user AS role,
                            host(inet_server_addr()) AS server_address, inet_server_port() AS port,
                            current_schema() AS schema,
                            current_setting('server_version_num')::integer AS server_version_num
-                ''')).mappings().one()
+                ''')).mappings().one())
+            # host is the DATABASE_URL endpoint; server_address is the
+            # PostgreSQL server address observed from the active connection.
+            identity["host"] = urlsplit(normalized_url).hostname
             if any(identity[key] != EXPECTED[key] for key in EXPECTED):
                 raise RuntimeError("Connected PostgreSQL identity is not the approved MF-02 test target")
             cls.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=cls.engine)

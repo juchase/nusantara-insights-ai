@@ -16,33 +16,15 @@ import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
-from app.tests.mf02_test_target import EXPECTED
+from app.tests.mf02_test_target import EXPECTED, normalize_database_url
 
 
 MANIFEST_DIRECTORY = Path(tempfile.gettempdir()) / "nusantara-mf02-outbox-fixtures"
 
 
-def _normalize_database_url(raw_url):
-    if not raw_url:
-        raise RuntimeError("DATABASE_URL is required when MF02_RUN_OUTBOX_INTEGRATION=1")
-    parsed = urlsplit(raw_url)
-    if parsed.scheme not in ("postgres", "postgresql", "postgresql+psycopg2"):
-        raise RuntimeError("DATABASE_URL must use PostgreSQL")
-    query = dict(parse_qsl(parsed.query, keep_blank_values=True))
-    target = {
-        "host": parsed.hostname,
-        "port": parsed.port,
-        "database": unquote(parsed.path.lstrip("/")),
-        "role": unquote(parsed.username or ""),
-        "schema": unquote(query.get("schema", "public")),
-    }
-    if any(target[key] != EXPECTED[key] for key in target):
-        raise RuntimeError("DATABASE_URL does not match the approved MF-02 test target")
-    clean_query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-                   if key.lower() != "schema"]
-    return urlunsplit(("postgresql+psycopg2", parsed.netloc, parsed.path, urlencode(clean_query), parsed.fragment))
+_normalize_database_url = normalize_database_url
 
 
 class DatabaseUrlNormalizationTests(unittest.TestCase):
@@ -62,11 +44,11 @@ class DatabaseUrlNormalizationTests(unittest.TestCase):
         project_root = Path(__file__).resolve().parents[2]
         script = r'''
 import os
-from app.tests.test_insight_outbox_producer_integration import EXPECTED, _normalize_database_url
+from app.tests.mf02_test_target import EXPECTED, normalize_database_url
 
 raw_url = ("postgresql://{}:placeholder@{}:{}/{}?schema=public"
            .format(EXPECTED["role"], EXPECTED["host"], EXPECTED["port"], EXPECTED["database"]))
-os.environ["DATABASE_URL"] = _normalize_database_url(raw_url)
+os.environ["DATABASE_URL"] = normalize_database_url(raw_url)
 
 # Importing app.utils.db creates a lazy SQLAlchemy Engine; no connection is opened.
 from app.utils import db

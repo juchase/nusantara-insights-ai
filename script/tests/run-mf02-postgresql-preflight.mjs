@@ -27,6 +27,8 @@ function validateTarget(target) {
       || target.database !== MF02_INTEGRATION_TARGET.database || target.role !== MF02_INTEGRATION_TARGET.role
       || target.schema !== MF02_INTEGRATION_TARGET.schema || target.serverVersionNum !== MF02_INTEGRATION_TARGET.serverVersionNum
       || target.migrationRole !== MF02_INTEGRATION_TARGET.migrationRole
+      || target.lockFunctionOwner !== MF02_INTEGRATION_TARGET.lockFunctionOwner
+      || target.lockFunction !== MF02_INTEGRATION_TARGET.lockFunction
       || !Array.isArray(target.allowedDatabaseOwners)
       || target.allowedDatabaseOwners.length !== MF02_INTEGRATION_TARGET.allowedDatabaseOwners.length
       || !MF02_INTEGRATION_TARGET.allowedDatabaseOwners.every((owner) => target.allowedDatabaseOwners.includes(owner))
@@ -36,6 +38,7 @@ function validateTarget(target) {
       || target.allowedDatabaseOwners.includes(target.role)
       || target.allowedDatabaseOwners.includes(target.migrationRole)
       || target.allowedObjectOwners.includes(target.role)
+      || target.allowedObjectOwners.includes(target.lockFunctionOwner)
       || !target.allowedObjectOwners.includes(target.migrationRole)) noGo("authorized target contract is invalid");
 }
 
