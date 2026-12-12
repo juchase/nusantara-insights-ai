@@ -80,7 +80,9 @@ function makeSnapshot() {
       snapshot.relations.push({
         table_name, relation_kind: "r", owner_name: table_name === "NotificationOutbox" ? "postgres" : "juchase",
         row_security_enabled: false, row_security_forced: false, privilege_name,
-        allowed: ["SELECT", "INSERT", "DELETE"].includes(privilege_name) && table_name !== "_prisma_migrations",
+        allowed: table_name === "Insight"
+          ? privilege_name === "SELECT"
+          : ["SELECT", "INSERT", "DELETE"].includes(privilege_name) && table_name !== "_prisma_migrations",
       });
     }
     const names = new Set(["id", ...(updateColumns[table_name] ?? [])]);
@@ -88,9 +90,11 @@ function makeSnapshot() {
       for (const privilege_name of columnPrivileges) {
         snapshot.columns.push({
           table_name, column_name, privilege_name,
-          allowed: table_name !== "_prisma_migrations"
-            && (["SELECT", "INSERT"].includes(privilege_name)
-              || (privilege_name === "UPDATE" && updateColumns[table_name]?.includes(column_name))),
+          allowed: table_name === "Insight"
+            ? privilege_name === "SELECT"
+            : table_name !== "_prisma_migrations"
+              && (["SELECT", "INSERT"].includes(privilege_name)
+                || (privilege_name === "UPDATE" && updateColumns[table_name]?.includes(column_name))),
         });
       }
     }
@@ -178,6 +182,34 @@ test("complete worker target privilege snapshot passes through catalog adapter",
     "ACL inventory excludes array types whose ACLs are controlled by the element");
   assert.match(seen.find(({ name }) => name === "migrationFunctionDefaults").sql, /defaclobjtype\s*=\s*'f'/);
   assert.match(seen.find(({ name }) => name === "functions").sql, /x\.grantee\s*=\s*0[\s\S]*?PUBLIC|public_execute/);
+});
+
+test("runtime Insight privilege contract is read-only", async (t) => {
+  await t.test("Insight SELECT remains allowed", async () => {
+    const snapshot = makeSnapshot();
+    assert.equal((await verifyWorkerDatabasePreflight(fakeAdapter(snapshot), target)).status, "PASS");
+  });
+  await t.test("effective table INSERT is rejected", () => {
+    const snapshot = makeSnapshot();
+    snapshot.relations.find((row) => row.table_name === "Insight" && row.privilege_name === "INSERT").allowed = true;
+    return rejected(snapshot, /unexpected effective table privilege: Insight\.INSERT/);
+  });
+  await t.test("effective table DELETE is rejected", () => {
+    const snapshot = makeSnapshot();
+    snapshot.relations.find((row) => row.table_name === "Insight" && row.privilege_name === "DELETE").allowed = true;
+    return rejected(snapshot, /unexpected effective table privilege: Insight\.DELETE/);
+  });
+  await t.test("effective column INSERT is rejected", () => {
+    const snapshot = makeSnapshot();
+    snapshot.columns.find((row) => row.table_name === "Insight" && row.privilege_name === "INSERT").allowed = true;
+    return rejected(snapshot, /unexpected effective column privilege: Insight\.id\.INSERT/);
+  });
+  await t.test("direct runtime INSERT ACL is rejected", () => {
+    const snapshot = makeSnapshot();
+    snapshot.acls.push({ object_type: "relation", object_name: "Insight", owner_name: "juchase",
+      grantee_name: target.role, grantor_name: "juchase", privilege_type: "INSERT", is_grantable: false });
+    return rejected(snapshot, /unapproved runtime ACL: relation Insight INSERT/);
+  });
 });
 
 test("database-owner and object-owner allowlists stay separate", async (t) => {
