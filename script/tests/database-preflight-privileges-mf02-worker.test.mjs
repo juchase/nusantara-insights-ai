@@ -54,16 +54,26 @@ function makeSnapshot() {
     columns: [],
     types: publicTypes.map((type_name) => ({ type_name, owner_name: "juchase", type_kind: "e", can_use: types.includes(type_name) })),
     sequences: [],
-    functions: [{ function_name: target.lockFunction, owner_name: target.lockFunctionOwner,
+    functions: [
+      target.lockFunction,
+      "public.mf02_lock_insight_generation(text)",
+      "public.mf02_apply_insight_lifecycle(text,jsonb)",
+    ].map((function_name) => ({
+      function_name, owner_name: target.lockFunctionOwner,
       security_definer: true, function_settings: ["search_path=pg_catalog"], language_name: "plpgsql",
       can_execute: true, lock_owner_can_execute: true, public_execute: false, runtime_direct_execute: true,
-      runtime_execute_grantable: false, runtime_execute_grantor: target.lockFunctionOwner }],
+      runtime_execute_grantable: false, runtime_execute_grantor: target.lockFunctionOwner,
+    })),
     lockOwnerPrivileges: [],
     lockOwnerRelations: [],
     lockOwnerTypes: publicTypes.map((type_name) => ({
       type_name, can_use: ["ForecastFrequency", "InsightScope", "ProductMappingStatus"].includes(type_name),
     })),
-    lockOwnerOwnedObjects: [{ class_name: "pg_proc", is_approved_function: true }],
+    lockOwnerOwnedObjects: [
+      { class_name: "pg_proc", is_approved_function: true },
+      { class_name: "pg_proc", is_approved_function: true },
+      { class_name: "pg_proc", is_approved_function: true },
+    ],
     roles: [target.role, target.migrationRole, target.lockFunctionOwner].map((role_name) => ({
       role_name, can_login: true, is_superuser: false,
       can_create_database: false, can_create_role: false, can_replicate: false,
@@ -132,10 +142,16 @@ function makeSnapshot() {
     })),
     { object_type: "type", object_name: "ProductMappingStatus", owner_name: "juchase",
       grantee_name: target.role, grantor_name: "juchase", privilege_type: "USAGE", is_grantable: false },
-    { object_type: "function", object_name: target.lockFunction, owner_name: target.lockFunctionOwner,
-      grantee_name: target.lockFunctionOwner, grantor_name: target.lockFunctionOwner, privilege_type: "EXECUTE", is_grantable: false },
-    { object_type: "function", object_name: target.lockFunction, owner_name: target.lockFunctionOwner,
-      grantee_name: target.role, grantor_name: target.lockFunctionOwner, privilege_type: "EXECUTE", is_grantable: false },
+    ...[
+      target.lockFunction,
+      "public.mf02_lock_insight_generation(text)",
+      "public.mf02_apply_insight_lifecycle(text,jsonb)",
+    ].flatMap((object_name) => [
+      { object_type: "function", object_name, owner_name: target.lockFunctionOwner,
+        grantee_name: target.lockFunctionOwner, grantor_name: target.lockFunctionOwner, privilege_type: "EXECUTE", is_grantable: false },
+      { object_type: "function", object_name, owner_name: target.lockFunctionOwner,
+        grantee_name: target.role, grantor_name: target.lockFunctionOwner, privilege_type: "EXECUTE", is_grantable: false },
+    ]),
   );
   return snapshot;
 }
@@ -175,12 +191,22 @@ test("complete worker target privilege snapshot passes through catalog adapter",
   assert.match(seen.find(({ name }) => name === "migrationFunctionDefaults").sql, /defaclnamespace\s*=\s*0/);
   assert.match(seen.find(({ name }) => name === "types").sql, /t\.typelem\s*=\s*0/,
     "the privilege inventory checks element types, not generated array types");
-  assert.match(seen.find(({ name }) => name === "functions").sql,
-    /CASE WHEN p\.oid = to_regprocedure\('public\.mf02_lock_insight_inputs\(jsonb\)'\)[\s\S]*?THEN 'public\.mf02_lock_insight_inputs\(jsonb\)'/,
-    "the approved function uses exact OID identity, independent of catalog argument names");
-  assert.match(seen.find(({ name }) => name === "acls").sql,
-    /SELECT 'function', CASE WHEN p\.oid = to_regprocedure\('public\.mf02_lock_insight_inputs\(jsonb\)'\)[\s\S]*?THEN 'public\.mf02_lock_insight_inputs\(jsonb\)'/,
-    "the approved function ACL owner row uses the same canonical signature identity");
+  const canonicalFunctionQueries = [
+    seen.find(({ name }) => name === "functions").sql,
+    seen.find(({ name }) => name === "acls").sql,
+  ];
+  for (const signature of [
+    "public.mf02_lock_insight_inputs(jsonb)",
+    "public.mf02_lock_insight_generation(text)",
+    "public.mf02_apply_insight_lifecycle(text,jsonb)",
+  ]) {
+    for (const sql of canonicalFunctionQueries) {
+      assert.ok(sql.includes(`to_regprocedure('${signature}')`),
+        `catalog query resolves exact OID for ${signature}`);
+      assert.ok(sql.includes(`THEN '${signature}'`),
+        `catalog query emits canonical signature for ${signature}`);
+    }
+  }
   assert.match(seen.find(({ name }) => name === "acls").sql,
     /acldefault\(CASE WHEN c\.relkind = 'S' THEN 's'::"char" ELSE 'r'::"char" END, c\.relowner\)/,
     "ACL inventory casts relation default ACL kind to PostgreSQL internal char");
@@ -337,7 +363,14 @@ test("global migration function defaults and post-migration function ACLs are di
       can_execute: false, public_execute: false, runtime_direct_execute: false });
     assert.equal((await verifyWorkerDatabasePreflight(fakeAdapter(snapshot), target)).status, "PASS");
   });
-  await t.test("only the exact reviewed lock function may be executable by runtime", () => {
+  await t.test("all three reviewed lock helpers are required", () => {
+    const snapshot = makeSnapshot();
+    snapshot.functions = snapshot.functions.filter(
+      (fn) => fn.function_name !== "public.mf02_lock_insight_generation(text)",
+    );
+    return rejected(snapshot, /approved lock function signatures are missing or ambiguous/);
+  });
+  await t.test("only the three exact reviewed lock helpers may be executable by runtime", () => {
     const snapshot = makeSnapshot();
     snapshot.functions.push({ function_name: "public.mf02_lock_insight_inputs(text)", owner_name: target.lockFunctionOwner,
       can_execute: true, public_execute: false, runtime_direct_execute: true,
@@ -407,10 +440,10 @@ test("global migration function defaults and post-migration function ACLs are di
       return rejected(snapshot, /effective lock-owner type privilege/);
     });
   });
-  await t.test("lock owner must own exactly the one reviewed function", () => {
+  await t.test("lock owner must own exactly the three reviewed functions", () => {
     const snapshot = makeSnapshot();
     snapshot.lockOwnerOwnedObjects.push({ class_name: "pg_class", is_approved_function: false });
-    return rejected(snapshot, /must own only the exact approved function/);
+    return rejected(snapshot, /must own only the exact approved functions/);
   });
   await t.test("lock owner role membership is rejected", () => {
     const snapshot = makeSnapshot();
