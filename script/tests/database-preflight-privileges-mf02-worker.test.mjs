@@ -29,20 +29,62 @@ const updateColumns = {
 };
 const tablePrivileges = ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN"];
 const columnPrivileges = ["SELECT", "INSERT", "UPDATE", "REFERENCES"];
+
 const lockSelectColumns = {
   Product: ["id", "name", "userId", "datasetId"],
   Dataset: ["id", "ownerUserId", "type", "status"],
   ProductMapping: [
     "id", "ownerUserId", "reviewProductId", "salesProductId",
-    "reviewDatasetId", "salesDatasetId", "version", "lastValidatedAt",
-    "status", "lastValidatedByUserId", "createdByUserId", "createdAt", "updatedAt",
+    "reviewDatasetId", "salesDatasetId", "version",
+    "lastValidatedAt", "status", "lastValidatedByUserId",
+    "createdByUserId", "createdAt", "updatedAt",
   ],
   Sales: ["id", "productId"],
   Prediction: ["id", "productId", "freq"],
   ForecastModelSelection: ["id", "productId", "frequency"],
   Review: ["id", "productId"],
   KeywordSummary: ["id", "productId"],
+  Insight: [
+    "id", "generationKey", "productId", "ownerUserId", "scope",
+    "productMappingId", "mappingVersion", "mappingValidatedAt",
+    "mappingReviewProductId", "mappingSalesProductId", "freq",
+    "isActive", "isStale", "summary", "executiveSummary",
+    "insights", "recommendations", "sentimentScore",
+    "sentimentAvailable", "dominantIssue", "demandTrend",
+    "demandGrowthPct", "riskLevel", "healthScore", "llmUsed",
+    "llmModel", "confidence", "confidenceLabel",
+    "confidenceMessage", "confidenceColor", "modelVersion",
+    "staleAt", "staleReason", "createdAt", "updatedAt",
+  ],
 };
+
+const lockInsertColumns = {
+  Insight: [
+    "id", "generationKey", "productId", "scope",
+    "productMappingId", "mappingVersion", "mappingValidatedAt",
+    "mappingReviewProductId", "mappingSalesProductId", "freq",
+    "isActive", "isStale", "summary", "executiveSummary",
+    "insights", "recommendations", "sentimentScore",
+    "sentimentAvailable", "dominantIssue", "demandTrend",
+    "demandGrowthPct", "riskLevel", "healthScore", "llmUsed",
+    "llmModel", "confidence", "confidenceLabel",
+    "confidenceMessage", "confidenceColor", "modelVersion",
+    "createdAt", "updatedAt",
+  ],
+};
+
+const lockUpdateColumns = {
+  Product: ["id"],
+  Dataset: ["id"],
+  ProductMapping: ["id"],
+  Sales: ["id"],
+  Prediction: ["id"],
+  ForecastModelSelection: ["id"],
+  Review: ["id"],
+  KeywordSummary: ["id"],
+  Insight: ["id", "isActive", "isStale", "staleAt", "staleReason", "updatedAt"],
+};
+
 
 function makeSnapshot() {
   const snapshot = {
@@ -116,29 +158,83 @@ function makeSnapshot() {
     }
   }
   snapshot.roles.find((role) => role.role_name === target.lockFunctionOwner).can_login = false;
-  for (const table_name of Object.keys(lockSelectColumns)) {
-    for (const privilege_name of tablePrivileges) {
-      snapshot.lockOwnerRelations.push({ table_name, privilege_name, allowed: false });
+
+for (const table_name of Object.keys(lockSelectColumns)) {
+  for (const privilege_name of tablePrivileges) {
+    snapshot.lockOwnerRelations.push({
+      table_name,
+      privilege_name,
+      allowed: false,
+    });
+  }
+}
+
+for (const [table_name, selected] of Object.entries(lockSelectColumns)) {
+  const insert = lockInsertColumns[table_name] ?? [];
+  const update = lockUpdateColumns[table_name] ?? [];
+
+  const columns = new Set([
+    ...selected,
+    ...insert,
+    ...update,
+    "unneededColumn",
+  ]);
+
+  for (const column_name of columns) {
+    for (const privilege_name of columnPrivileges) {
+      const allowed =
+        (privilege_name === "SELECT" && selected.includes(column_name)) ||
+        (privilege_name === "INSERT" && insert.includes(column_name)) ||
+        (privilege_name === "UPDATE" && update.includes(column_name));
+
+      snapshot.lockOwnerPrivileges.push({
+        table_name,
+        column_name,
+        privilege_name,
+        allowed,
+      });
+    }
+
+    if (column_name !== "unneededColumn") {
+      if (selected.includes(column_name)) {
+        snapshot.acls.push({
+          object_type: "column",
+          object_name: `${table_name}.${column_name}`,
+          owner_name: "juchase",
+          grantee_name: target.lockFunctionOwner,
+          grantor_name: "postgres",
+          privilege_type: "SELECT",
+          is_grantable: false,
+        });
+      }
+
+      if (insert.includes(column_name)) {
+        snapshot.acls.push({
+          object_type: "column",
+          object_name: `${table_name}.${column_name}`,
+          owner_name: "juchase",
+          grantee_name: target.lockFunctionOwner,
+          grantor_name: "postgres",
+          privilege_type: "INSERT",
+          is_grantable: false,
+        });
+      }
+
+      if (update.includes(column_name)) {
+        snapshot.acls.push({
+          object_type: "column",
+          object_name: `${table_name}.${column_name}`,
+          owner_name: "juchase",
+          grantee_name: target.lockFunctionOwner,
+          grantor_name: "postgres",
+          privilege_type: "UPDATE",
+          is_grantable: false,
+        });
+      }
     }
   }
-  for (const [table_name, selected] of Object.entries(lockSelectColumns)) {
-    for (const column_name of [...new Set([...selected, "unneededColumn"])]) {
-      for (const privilege_name of columnPrivileges) {
-        const allowed = (privilege_name === "SELECT" && selected.includes(column_name))
-          || (privilege_name === "UPDATE" && column_name === "id");
-        snapshot.lockOwnerPrivileges.push({ table_name, column_name, privilege_name, allowed });
-      }
-      if (column_name !== "unneededColumn" && column_name !== "id") {
-        snapshot.acls.push({ object_type: "column", object_name: `${table_name}.${column_name}`,
-          owner_name: "juchase", grantee_name: target.lockFunctionOwner,
-          grantor_name: "postgres", privilege_type: "SELECT", is_grantable: false });
-      }
-    }
-    snapshot.acls.push({ object_type: "column", object_name: `${table_name}.id`, owner_name: "juchase",
-      grantee_name: target.lockFunctionOwner, grantor_name: "postgres", privilege_type: "SELECT", is_grantable: false });
-    snapshot.acls.push({ object_type: "column", object_name: `${table_name}.id`, owner_name: "juchase",
-      grantee_name: target.lockFunctionOwner, grantor_name: "postgres", privilege_type: "UPDATE", is_grantable: false });
-  }
+}
+
   snapshot.acls.push(
     ...["ForecastFrequency", "InsightScope", "ProductMappingStatus"].map((object_name) => ({
       object_type: "type", object_name, owner_name: "juchase",
@@ -262,6 +358,75 @@ test("runtime Insight privilege contract is read-only", async (t) => {
     snapshot.acls.push({ object_type: "relation", object_name: "Insight", owner_name: "juchase",
       grantee_name: target.role, grantor_name: "juchase", privilege_type: "INSERT", is_grantable: false });
     return rejected(snapshot, /unapproved runtime ACL: relation Insight INSERT/);
+  });
+});
+
+
+test("lock owner Insight persistence privileges are explicitly allowlisted", async (t) => {
+  await t.test("approved Insight INSERT and lifecycle UPDATE pass", async () => {
+    const snapshot = makeSnapshot();
+
+    assert.equal(
+      (await verifyWorkerDatabasePreflight(fakeAdapter(snapshot), target)).status,
+      "PASS",
+    );
+  });
+
+  await t.test("unapproved Insight INSERT column is rejected", () => {
+    const snapshot = makeSnapshot();
+
+    snapshot.acls.push({
+      object_type: "column",
+      object_name: "Insight.unapprovedColumn",
+      owner_name: "juchase",
+      grantee_name: target.lockFunctionOwner,
+      grantor_name: "postgres",
+      privilege_type: "INSERT",
+      is_grantable: false,
+    });
+
+    return rejected(snapshot, /unapproved lock-owner ACL: column Insight\.unapprovedColumn INSERT/);
+  });
+
+  await t.test("unapproved Insight UPDATE column is rejected", () => {
+    const snapshot = makeSnapshot();
+
+    snapshot.acls.push({
+      object_type: "column",
+      object_name: "Insight.summary",
+      owner_name: "juchase",
+      grantee_name: target.lockFunctionOwner,
+      grantor_name: "postgres",
+      privilege_type: "UPDATE",
+      is_grantable: false,
+    });
+
+    return rejected(snapshot, /unapproved lock-owner ACL: column Insight\.summary UPDATE/);
+  });
+
+  await t.test("table-level Insight INSERT is rejected", () => {
+    const snapshot = makeSnapshot();
+
+    snapshot.lockOwnerRelations.find(
+      (row) => row.table_name === "Insight" && row.privilege_name === "INSERT",
+    ).allowed = true;
+
+    return rejected(
+      snapshot,
+      /lock function owner has table-level privilege: Insight\.INSERT/,
+    );
+  });
+
+  await t.test("missing required Insight INSERT privilege is rejected", () => {
+    const snapshot = makeSnapshot();
+
+    snapshot.lockOwnerPrivileges.find(
+      (row) => row.table_name === "Insight"
+        && row.column_name === "id"
+        && row.privilege_name === "INSERT",
+    ).allowed = false;
+
+    return rejected(snapshot, /unexpected effective lock-owner privilege: Insight\.id\.INSERT/);
   });
 });
 
