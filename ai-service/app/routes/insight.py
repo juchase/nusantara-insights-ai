@@ -71,11 +71,16 @@ def generate_insight_from_saved_forecast(
                 product_mapping_id=mapping_id,
             ),
         )
+        db.commit()
     except CanonicalInsightError as exc:
+        db.rollback()
         raise HTTPException(
             status_code=exc.status_code,
             detail={"code": exc.code, "message": str(exc)},
         ) from exc
+    except Exception:
+        db.rollback()
+        raise
 
     _send_completion_notifications(result)
     return result.response

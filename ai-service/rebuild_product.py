@@ -64,6 +64,7 @@ def rebuild_product(product_id: str, *, frequency: str = "D", scope: str | None 
             scope=scope,
             product_mapping_id=product_mapping_id,
         )
+        db.commit()
         print(f"Insight {result.insight_id} tersimpan untuk {result.product_name} ({result.scope}/{result.frequency}).")
         return result
     except Exception as exc:
