@@ -92,6 +92,7 @@ jobs:
           script/tests/mf02-insight-persistence-poc.test.mjs
 
       - name: Run DB-free MF-02 Python unit tests
+        if: ${{ inputs.persistence_provisioning_poc != true && !contains(github.event.pull_request.labels.*.name, 'mf02-insight-persistence-poc') }}
         env:
           DATABASE_URL: postgresql://mf02_unit:unused@127.0.0.1:1/mf02_unit
         shell: bash
