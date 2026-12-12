@@ -16,9 +16,9 @@ import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import event, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
@@ -35,6 +35,16 @@ def _append_manifest(path: Path, value: dict) -> None:
         stream.flush()
         os.fsync(stream.fileno())
 
+
+
+
+def _normalize_admin_database_url(raw_url: str) -> str:
+    if not raw_url:
+        raise RuntimeError("MF02 admin cleanup URL is required")
+    parsed = urlsplit(raw_url)
+    query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+             if key.lower() != "schema"]
+    return urlunsplit(("postgresql+psycopg2", parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
 
 @unittest.skipUnless(os.environ.get("MF02_RUN_OUTBOX_MATERIALIZER_INTEGRATION") == "1",
                      "manual PostgreSQL integration test; set MF02_RUN_OUTBOX_MATERIALIZER_INTEGRATION=1 to opt in")
@@ -73,12 +83,48 @@ class NotificationOutboxMaterializerPostgreSQLTests(unittest.TestCase):
             identity["host"] = urlsplit(database_url).hostname
             if any(identity[key] != EXPECTED[key] for key in EXPECTED):
                 raise RuntimeError("Connected PostgreSQL identity is not the approved MF-02 test target")
+            raw_admin_url = os.environ.get("MF02_ADMIN_DATABASE_URL")
+            admin_parts = urlsplit(raw_admin_url or "")
+            admin_query = dict(parse_qsl(admin_parts.query))
+            if (admin_parts.scheme not in ("postgres", "postgresql", "postgresql+psycopg2")
+                    or admin_parts.hostname != EXPECTED["host"] or admin_parts.port != EXPECTED["port"]
+                    or admin_parts.path.lstrip("/") != EXPECTED["database"]
+                    or admin_parts.username != "postgres" or admin_query.get("schema", "public") != "public"):
+                raise RuntimeError("MF02 fixture URL must target the approved disposable database as postgres")
+            admin_url = _normalize_admin_database_url(raw_admin_url)
+            cls.admin_engine = create_engine(
+                admin_url,
+                pool_pre_ping=True,
+                connect_args={"options": "-c search_path=public"},
+            )
+            with cls.admin_engine.connect() as admin_connection:
+                admin_identity = dict(admin_connection.execute(text("""
+                    SELECT current_database() AS database, session_user AS session_role,
+                           current_user AS role, r.rolsuper AS is_superuser,
+                           host(inet_server_addr()) AS server_address, inet_server_port() AS port,
+                           current_schema() AS schema,
+                           current_setting('server_version_num')::integer AS server_version_num
+                    FROM pg_roles r WHERE r.rolname=session_user
+                """)).mappings().one())
+            admin_identity["host"] = urlsplit(admin_url).hostname
+            if (admin_identity["database"] != EXPECTED["database"]
+                    or admin_identity["host"] != EXPECTED["host"]
+                    or admin_identity["server_address"] != EXPECTED["server_address"]
+                    or admin_identity["port"] != EXPECTED["port"]
+                    or admin_identity["schema"] != EXPECTED["schema"]
+                    or admin_identity["server_version_num"] != EXPECTED["server_version_num"]
+                    or admin_identity["session_role"] != "postgres"
+                    or admin_identity["role"] != "postgres"
+                    or admin_identity["is_superuser"] is not True):
+                raise RuntimeError("MF02 fixture connection is not the approved disposable postgres superuser")
             cls.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=cls.engine)
         except BaseException:
             if hasattr(cls, "engine"):
                 if event.contains(cls.engine, "connect", cls._set_public_search_path):
                     event.remove(cls.engine, "connect", cls._set_public_search_path)
                 cls.engine.dispose()
+            if hasattr(cls, "admin_engine"):
+                cls.admin_engine.dispose()
             cls._restore_database_url()
             raise
 
@@ -102,6 +148,7 @@ class NotificationOutboxMaterializerPostgreSQLTests(unittest.TestCase):
         try:
             event.remove(cls.engine, "connect", cls._set_public_search_path)
             cls.engine.dispose()
+            cls.admin_engine.dispose()
         finally:
             cls._restore_database_url()
 
@@ -148,7 +195,7 @@ class NotificationOutboxMaterializerPostgreSQLTests(unittest.TestCase):
             "message": "Insight untuk produk 'MF02 Outbox Materializer Product' sudah siap.",
             "type": "info",
         }
-        with self.engine.begin() as connection:
+        with self.admin_engine.begin() as connection:
             connection.execute(text('''INSERT INTO "User" (id, email, "updatedAt")
                 VALUES (:id, :email, CURRENT_TIMESTAMP)'''),
                 {"id": owner_id, "email": self.ids["email"]})
@@ -199,7 +246,7 @@ class NotificationOutboxMaterializerPostgreSQLTests(unittest.TestCase):
                 {"id": self.ids["attempt"], "outbox": outbox_id, "token": worker_token})
 
     def _cleanup_fixture(self):
-        with self.engine.begin() as connection:
+        with self.admin_engine.begin() as connection:
             connection.execute(text('''DELETE FROM "Notification" WHERE "sourceOutboxId"=:outbox'''),
                                {"outbox": self.ids["outbox"]})
             connection.execute(text('''DELETE FROM "Notification" WHERE id=:id AND "userId"=:owner'''),
