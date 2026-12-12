@@ -4,7 +4,18 @@ on:
   pull_request:
     branches:
       - develop
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
   workflow_dispatch:
+    inputs:
+      persistence_provisioning_poc:
+        description: Run only the disposable Insight persistence provisioning proof
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -78,6 +89,7 @@ jobs:
           script/tests/mf02-provisioning-script.test.mjs
           script/tests/mf02-test-safety.test.mjs
           script/tests/mf02-postgres-bootstrap.test.mjs
+          script/tests/mf02-insight-persistence-poc.test.mjs
 
       - name: Run DB-free MF-02 Python unit tests
         env:
@@ -152,13 +164,28 @@ jobs:
             --host="$MF02_POSTGRES_SERVER_ADDRESS" --port=5432 --username=postgres \
             --dbname=nusantarainsight_ai_test < script/provision-mf02-test-role.sql
 
+      - name: Prove Insight persistence owner provisioning on PostgreSQL 18.2
+        if: ${{ inputs.persistence_provisioning_poc == true || contains(github.event.pull_request.labels.*.name, 'mf02-insight-persistence-poc') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker exec -i "$MF02_POSTGRES_CONTAINER_ID" psql --no-psqlrc --set=ON_ERROR_STOP=1 \
+            --set=mf02_server_address="$MF02_POSTGRES_SERVER_ADDRESS" \
+            --host="$MF02_POSTGRES_SERVER_ADDRESS" --port=5432 --username=postgres \
+            --dbname=nusantarainsight_ai_test < script/provision-mf02-insight-persistence-poc.sql
+          printf '\n### Insight persistence provisioning POC\n\n' >> "$MF02_E2E_REPORT_DIR/summary.md"
+          printf '%s\n' 'PASS: PostgreSQL 18.2 disposable catalog assertions verified the persistence owner, exact helper signatures, SECURITY DEFINER metadata, function ACL/grantor, and effective runtime/owner privileges. Lifecycle execution and integration suites were intentionally not run.' \
+            >> "$MF02_E2E_REPORT_DIR/summary.md"
+
       - name: Run strict two-client runtime preflight
+        if: ${{ inputs.persistence_provisioning_poc != true && !contains(github.event.pull_request.labels.*.name, 'mf02-insight-persistence-poc') }}
         shell: bash
         run: |
           set -euo pipefail
           DATABASE_URL="$MF02_RUNTIME_DATABASE_URL" node script/tests/run-mf02-postgresql-preflight.mjs
 
       - name: Prove trigger DML under runtime role without function EXECUTE
+        if: ${{ inputs.persistence_provisioning_poc != true && !contains(github.event.pull_request.labels.*.name, 'mf02-insight-persistence-poc') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -181,16 +208,19 @@ jobs:
           echo 'Valid trigger DML succeeded and invalid requester DML was rejected by the trigger while runtime EXECUTE remained false.'
 
       - name: Run the seven PostgreSQL integration suites serially
+        if: ${{ inputs.persistence_provisioning_poc != true && !contains(github.event.pull_request.labels.*.name, 'mf02-insight-persistence-poc') }}
         shell: bash
         run: bash script/run-mf02-postgres-e2e-suites.sh
 
       - name: Repeat strict runtime preflight after all suites
+        if: ${{ inputs.persistence_provisioning_poc != true && !contains(github.event.pull_request.labels.*.name, 'mf02-insight-persistence-poc') }}
         shell: bash
         run: |
           set -euo pipefail
           DATABASE_URL="$MF02_RUNTIME_DATABASE_URL" node script/tests/run-mf02-postgresql-preflight.mjs
 
       - name: Verify final catalog and migration history
+        if: ${{ inputs.persistence_provisioning_poc != true && !contains(github.event.pull_request.labels.*.name, 'mf02-insight-persistence-poc') }}
         shell: bash
         run: |
           set -euo pipefail

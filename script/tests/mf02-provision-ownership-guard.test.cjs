@@ -263,8 +263,8 @@ test("ownership checks are mutation-sensitive to permissive SQL changes", () => 
   assert.equal(ownershipAccepted(widenedSchemaScope, "juchase", "pg_database_owner", "private_schema"), true);
 
   const relaxedDatabaseGate = provisioningSql.replace(
-    "      AND pg_get_userbyid(d.datdba) IN ('juchase', 'postgres')\n  ) THEN\n    RAISE EXCEPTION 'MF-02 provisioning refused: target database owner is outside the reviewed allowlist';",
-    "  ) THEN\n    RAISE EXCEPTION 'MF-02 provisioning refused: target database owner is outside the reviewed allowlist';",
+    /\s+AND pg_get_userbyid\(d\.datdba\) IN \('juchase', 'postgres'\)\r?\n\s*\) THEN/,
+    "\n  ) THEN",
   );
   assert.notEqual(relaxedDatabaseGate, provisioningSql, "Mutation must alter the actual database gate");
   assert.equal(ownershipAccepted(provisioningSql, "unapproved_owner", "juchase"), false);
