@@ -5,6 +5,7 @@ import test from "node:test";
 import { MF02_INTEGRATION_TARGET } from "../../lib/mf02-integration-target.mjs";
 
 const source = readFileSync(new URL("../provision-mf02-test-role.sql", import.meta.url), "utf8");
+const workflow = readFileSync(new URL("../../.github/workflows/mf02-postgres-integration.yml", import.meta.url), "utf8");
 const lockFunctionStart = source.indexOf("CREATE OR REPLACE FUNCTION public.mf02_lock_insight_inputs");
 const lockFunctionEnd = source.indexOf("$mf02_lock_insight_inputs$;", lockFunctionStart);
 const lockFunction = source.slice(lockFunctionStart, lockFunctionEnd + "$mf02_lock_insight_inputs$;".length);
@@ -64,8 +65,58 @@ test("final SQL assertions validate effective privilege boundaries without touch
   assert.match(source, /approved source lock function definition is invalid/);
   assert.match(source, /pg_get_userbyid\(x\.grantor\) IS DISTINCT FROM 'nusantara_mf02_lock_owner'/);
   assert.match(source, /lock owner column privilege set is invalid/);
+  assert.match(source, /lock owner has unexpected table-level privilege/);
+  assert.match(source, /GRANT SELECT \(id, "ownerUserId", "reviewProductId", "salesProductId"[\s\S]*?TO nusantara_mf02_test/);
+  assert.match(source, /GRANT USAGE ON TYPE public\."ProductMappingStatus" TO nusantara_mf02_test/);
+  assert.match(source, /item.relname='ProductMapping' AND item.privilege_name='SELECT'/);
   assert.match(source, /MF-02 approved source lock function ACL is invalid/);
-  assert.doesNotMatch(source, /^\s*(INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|TRUNCATE|ALTER\s+TABLE|DROP\s+TABLE)\b/im);
+  const functionBodiesRemoved = source.replace(
+    /CREATE OR REPLACE FUNCTION[\s\S]*?\$[A-Za-z0-9_]+\$;/g,
+    "-- reviewed SECURITY DEFINER function body omitted from provisioning DML scan",
+  );
+  assert.doesNotMatch(functionBodiesRemoved, /^\s*(INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM|TRUNCATE|ALTER\s+TABLE|DROP\s+TABLE)\b/im,
+    "table DML is allowed only inside the reviewed SECURITY DEFINER helper definitions");
+  for (const signature of [
+    "public.mf02_lock_insight_inputs(jsonb)",
+    "public.mf02_lock_insight_generation(text)",
+    "public.mf02_apply_insight_lifecycle(text,jsonb)",
+  ]) assert.ok(source.includes(signature), `the approved helper ${signature} must be provisioned`);
+  assert.doesNotMatch(source, /CREATE ROLE nusantara_mf02_insight_persistence_owner/i);
+  assert.doesNotMatch(workflow, /persistence_provisioning_poc|mf02-insight-persistence-poc|provision-mf02-insight-persistence-poc/i,
+    "the obsolete second-owner POC path must not remain runnable in CI");
+  assert.match(source, /REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public\.\"Insight\" FROM nusantara_mf02_test/);
+});
+
+test("Insight lifecycle helpers are narrowly scoped SECURITY DEFINER functions", () => {
+  const lockStart = source.indexOf("CREATE OR REPLACE FUNCTION public.mf02_lock_insight_generation");
+  const applyStart = source.indexOf("CREATE OR REPLACE FUNCTION public.mf02_apply_insight_lifecycle");
+  const applyEnd = source.indexOf("$mf02_apply_insight_lifecycle$;", applyStart);
+  assert.ok(lockStart > source.indexOf("SET ROLE nusantara_mf02_lock_owner"));
+  assert.ok(applyStart > lockStart && applyEnd > applyStart);
+  const helpers = source.slice(lockStart, applyEnd + "$mf02_apply_insight_lifecycle$;".length);
+  assert.match(helpers, /RETURNS SETOF jsonb/);
+  assert.match(helpers, /FOR UPDATE OF i/);
+  assert.match(helpers, /v_row record;/);
+  assert.doesNotMatch(helpers, /%ROWTYPE/);
+  assert.match(helpers, /pg_advisory_xact_lock\(pg_catalog\.hashtextextended\(p_generation_key, 0\)\)/);
+  assert.match(helpers, /p_action IS NULL OR p_action NOT IN \('INSERT', 'REACTIVATE'\)/);
+  assert.match(helpers, /UPDATE public\."Insight"[\s\S]*?"isStale"=TRUE/);
+  assert.match(helpers, /INSERT INTO public\."Insight"/);
+  assert.match(helpers, /UPDATE public\."Insight" i[\s\S]*?"isActive"=TRUE/);
+  assert.match(helpers, /context or provenance mismatch/);
+  assert.match(helpers, /source_lock_snapshot/);
+  assert.match(helpers, /public\.mf02_lock_insight_inputs\(v_source_snapshot\)/);
+  assert.match(helpers, /candidate differs from its source lock snapshot/);
+  assert.match(helpers, /pg_advisory_xact_lock\(pg_catalog\.hashtextextended\(v_generation_key, 0\)\)/);
+  assert.match(helpers, /Insight_generationKey_conflict/);
+  assert.match(helpers, /set_config\(\s*'search_path',\s*'pg_catalog, public, pg_temp',\s*true\s*\)/);
+  assert.match(helpers, /set_config\('search_path', 'pg_catalog', true\)/);
+  const executableSql = helpers.replace(/^\s*--.*$/gm, "");
+  assert.doesNotMatch(executableSql, /\b(COMMIT|ROLLBACK)\b|EXECUTE\s+/i);
+  assert.match(source, /GRANT EXECUTE ON FUNCTION public\.mf02_lock_insight_generation\(text\) TO nusantara_mf02_test/);
+  assert.match(source, /GRANT EXECUTE ON FUNCTION public\.mf02_apply_insight_lifecycle\(text,jsonb\) TO nusantara_mf02_test/);
+  assert.match(source, /CREATE ROLE nusantara_mf02_lock_owner NOLOGIN/);
+  assert.doesNotMatch(source, /CREATE ROLE nusantara_mf02_insight_persistence_owner/i);
 });
 
 test("the exact SECURITY DEFINER lock function preserves the producer lock set without exposing rows", () => {

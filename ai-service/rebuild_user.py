@@ -31,6 +31,7 @@ def rebuild_user(user_id: str, *, frequency: str = "D", scope: str | None = None
                     scope=scope,
                     owner_user_id=user_id,
                 )
+                db.commit()
                 results.append(result)
                 print(f"Insight {result.insight_id} tersimpan untuk {result.product_name} ({result.scope}/{result.frequency}).")
             except Exception as exc:

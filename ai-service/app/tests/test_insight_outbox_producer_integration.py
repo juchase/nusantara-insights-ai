@@ -14,9 +14,10 @@ import threading
 import time
 import unittest
 import uuid
+from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from app.tests.mf02_test_target import EXPECTED, normalize_database_url
 
@@ -25,6 +26,13 @@ MANIFEST_DIRECTORY = Path(tempfile.gettempdir()) / "nusantara-mf02-outbox-fixtur
 
 
 _normalize_database_url = normalize_database_url
+
+
+def _normalize_admin_database_url(raw_url: str) -> str:
+    parsed = urlsplit(raw_url)
+    query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+             if key.lower() != "schema"]
+    return urlunsplit(("postgresql+psycopg2", parsed.netloc, parsed.path, urlencode(query), parsed.fragment))
 
 
 class DatabaseUrlNormalizationTests(unittest.TestCase):
@@ -39,6 +47,14 @@ class DatabaseUrlNormalizationTests(unittest.TestCase):
         self.assertEqual(urlsplit(normalized).scheme, "postgresql+psycopg2")
         self.assertEqual(make_url(normalized).drivername, "postgresql+psycopg2")
         self.assertEqual(urlsplit(normalized).query, "connect_timeout=5")
+
+    def test_admin_url_normalization_removes_schema_query_before_driver_connect(self):
+        raw = (f"postgresql://postgres@{EXPECTED['host']}:{EXPECTED['port']}/"
+               f"{EXPECTED['database']}?schema=public&connect_timeout=5")
+        normalized = _normalize_admin_database_url(raw)
+        parsed = urlsplit(normalized)
+        self.assertEqual(parsed.scheme, "postgresql+psycopg2")
+        self.assertEqual(dict(parse_qsl(parsed.query)), {"connect_timeout": "5"})
 
     def test_app_db_import_uses_normalized_psycopg2_url_without_connecting(self):
         project_root = Path(__file__).resolve().parents[2]
@@ -124,6 +140,40 @@ class InsightOutboxProducerPostgreSQLTests(unittest.TestCase):
                 pool_pre_ping=True,
                 connect_args={"options": "-c search_path=public"},
             )
+            raw_admin_url = os.environ.get("MF02_ADMIN_DATABASE_URL")
+            admin_parts = urlsplit(raw_admin_url or "")
+            admin_query = dict(parse_qsl(admin_parts.query))
+            if (admin_parts.scheme not in ("postgres", "postgresql", "postgresql+psycopg2")
+                    or admin_parts.hostname != EXPECTED["host"] or admin_parts.port != EXPECTED["port"]
+                    or admin_parts.path.lstrip("/") != EXPECTED["database"]
+                    or admin_parts.username != "postgres" or admin_query.get("schema", "public") != "public"):
+                raise RuntimeError("MF02 cleanup URL must target the approved disposable database as postgres")
+            admin_url = _normalize_admin_database_url(raw_admin_url)
+            cls.admin_engine = create_engine(
+                admin_url,
+                pool_pre_ping=True,
+                connect_args={"options": "-c search_path=public"},
+            )
+            with cls.admin_engine.connect() as admin_connection:
+                admin_identity = dict(admin_connection.execute(text("""
+                    SELECT current_database() AS database, session_user AS session_role,
+                           current_user AS role, r.rolsuper AS is_superuser,
+                           host(inet_server_addr()) AS server_address, inet_server_port() AS port,
+                           current_schema() AS schema,
+                           current_setting('server_version_num')::integer AS server_version_num
+                    FROM pg_roles r WHERE r.rolname=session_user
+                """)).mappings().one())
+            admin_identity["host"] = urlsplit(admin_url).hostname
+            if (admin_identity["database"] != EXPECTED["database"]
+                    or admin_identity["host"] != EXPECTED["host"]
+                    or admin_identity["server_address"] != EXPECTED["server_address"]
+                    or admin_identity["port"] != EXPECTED["port"]
+                    or admin_identity["schema"] != EXPECTED["schema"]
+                    or admin_identity["server_version_num"] != EXPECTED["server_version_num"]
+                    or admin_identity["session_role"] != "postgres"
+                    or admin_identity["role"] != "postgres"
+                    or admin_identity["is_superuser"] is not True):
+                raise RuntimeError("MF02 cleanup connection is not the approved disposable postgres superuser")
             with cls.engine.connect() as connection:
                 identity = dict(connection.execute(text('''
                     SELECT current_database() AS database, current_user AS role,
@@ -144,6 +194,8 @@ class InsightOutboxProducerPostgreSQLTests(unittest.TestCase):
         except BaseException:
             if hasattr(cls, "engine"):
                 cls.engine.dispose()
+            if hasattr(cls, "admin_engine"):
+                cls.admin_engine.dispose()
             if hasattr(cls, "app_db_engine"):
                 cls.app_db_engine.dispose()
             cls._restore_database_url()
@@ -160,6 +212,7 @@ class InsightOutboxProducerPostgreSQLTests(unittest.TestCase):
     def tearDownClass(cls):
         try:
             cls.engine.dispose()
+            cls.admin_engine.dispose()
             cls.app_db_engine.dispose()
         finally:
             cls._restore_database_url()
@@ -167,7 +220,9 @@ class InsightOutboxProducerPostgreSQLTests(unittest.TestCase):
     def setUp(self):
         from sqlalchemy import text
 
-        self.ids = {key: str(uuid.uuid4()) for key in ("user", "dataset", "product")}
+        self.ids = {key: str(uuid.uuid4()) for key in (
+            "user", "dataset", "product", "review_dataset", "review_product", "mapping",
+        )}
         self.ids.update({"insights": [], "outboxes": [], "attempts": []})
         self._fixture_id_lock = threading.Lock()
         self.ids["email"] = f"mf02-outbox-{self.ids['user']}@integration.invalid"
@@ -181,7 +236,7 @@ class InsightOutboxProducerPostgreSQLTests(unittest.TestCase):
                 "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                 "target": EXPECTED,
             }, separators=(",", ":")) + "\n")
-            for entity in ("user", "dataset", "product"):
+            for entity in ("user", "dataset", "product", "review_dataset", "review_product", "mapping"):
                 stream.write(json.dumps({"event": "fixture", "entity": entity, "id": self.ids[entity]},
                                         separators=(",", ":")) + "\n")
             stream.flush()
@@ -213,7 +268,10 @@ class InsightOutboxProducerPostgreSQLTests(unittest.TestCase):
     def _cleanup_fixture(self):
         from sqlalchemy import text
 
-        with self.engine.begin() as connection:
+        # Insight DELETE is intentionally unavailable to the runtime role.
+        # Fixture cleanup therefore uses a separately verified disposable
+        # postgres connection, never the application runtime connection.
+        with self.admin_engine.begin() as connection:
             for outbox_id in self.ids["outboxes"]:
                 connection.execute(text('DELETE FROM "Notification" WHERE "sourceOutboxId"=:id'),
                                    {"id": outbox_id})
@@ -228,6 +286,19 @@ class InsightOutboxProducerPostgreSQLTests(unittest.TestCase):
                 connection.execute(text('''DELETE FROM "Insight"
                     WHERE id=:id AND "productId"=:product AND "ownerUserId"=:owner'''),
                     {"id": insight_id, "product": self.ids["product"], "owner": self.ids["user"]})
+            connection.execute(text('''DELETE FROM "ProductMappingStatusEvent"
+                WHERE "productMappingId"=:mapping AND "ownerUserId"=:owner'''),
+                {"mapping": self.ids["mapping"], "owner": self.ids["user"]})
+            connection.execute(text('''DELETE FROM "ProductMapping"
+                WHERE id=:mapping AND "ownerUserId"=:owner'''),
+                {"mapping": self.ids["mapping"], "owner": self.ids["user"]})
+            connection.execute(text('''DELETE FROM "Product"
+                WHERE id=:product AND "userId"=:owner AND "datasetId"=:dataset'''),
+                {"product": self.ids["review_product"], "owner": self.ids["user"],
+                 "dataset": self.ids["review_dataset"]})
+            connection.execute(text('''DELETE FROM "Dataset"
+                WHERE id=:dataset AND "ownerUserId"=:owner'''),
+                {"dataset": self.ids["review_dataset"], "owner": self.ids["user"]})
             connection.execute(text('''DELETE FROM "Product"
                 WHERE id=:product AND "userId"=:owner AND "datasetId"=:dataset'''),
                 {"product": self.ids["product"], "owner": self.ids["user"], "dataset": self.ids["dataset"]})
@@ -319,7 +390,8 @@ class InsightOutboxProducerPostgreSQLTests(unittest.TestCase):
             repository=repository,
         )
 
-    def _generate(self, *, repository=None, session=None, aggregate_barrier=None, dependencies=None):
+    def _generate(self, *, repository=None, session=None, aggregate_barrier=None, dependencies=None,
+                  scope="SALES_ONLY", product_mapping_id=None):
         from sqlalchemy import event
 
         from app.services.canonical_insight_generator import (
@@ -333,22 +405,26 @@ class InsightOutboxProducerPostgreSQLTests(unittest.TestCase):
         dependencies = dependencies or self._dependencies(repository, aggregate_barrier=aggregate_barrier)
 
         def register_before_insert(_connection, _cursor, statement, parameters, context, _executemany):
-            if 'INSERT INTO "Insight"' not in statement and 'INSERT INTO "NotificationOutbox"' not in statement:
+            if 'INSERT INTO "NotificationOutbox"' not in statement:
                 return
             compiled = getattr(context, "compiled_parameters", None)
             values = compiled[0] if compiled else parameters
             fixture_id = values.get("id") if isinstance(values, dict) else None
             if fixture_id:
-                entity = "insights" if 'INSERT INTO "Insight"' in statement else "outboxes"
-                self._record_fixture_id(entity, fixture_id)
+                self._record_fixture_id("outboxes", fixture_id)
 
         event.listen(self.engine, "before_cursor_execute", register_before_insert)
         try:
-            return generate_canonical_insight(
+            result = generate_canonical_insight(
                 session,
-                InsightGenerationInput(self.ids["product"], "D", "SALES_ONLY", self.ids["user"]),
+                InsightGenerationInput(
+                    self.ids["product"], "D", scope, self.ids["user"], product_mapping_id,
+                ),
                 dependencies=dependencies,
             )
+            session.commit()
+            self._record_fixture_id("insights", result.insight_id)
+            return result
         finally:
             event.remove(self.engine, "before_cursor_execute", register_before_insert)
 
@@ -361,6 +437,251 @@ class InsightOutboxProducerPostgreSQLTests(unittest.TestCase):
             FROM "NotificationOutbox" WHERE "insightId" IN
                 (SELECT id FROM "Insight" WHERE "productId"=:product)
             ORDER BY "eventType"'''), {"product": self.ids["product"]}).mappings().all()
+
+    def _create_validated_mapping_fixture(self):
+        from sqlalchemy import text
+
+        with self.admin_engine.begin() as connection:
+            connection.execute(text('''INSERT INTO "Dataset"
+                (id, "ownerUserId", type, source, status, "createdAt", "updatedAt")
+                VALUES (:id, :owner, 'REVIEW', 'mf02-outbox-review-test', 'PROCESSED',
+                        clock_timestamp(), clock_timestamp())'''),
+                {"id": self.ids["review_dataset"], "owner": self.ids["user"]})
+            connection.execute(text('''INSERT INTO "Product"
+                (id, "userId", "datasetId", name, "createdAt")
+                VALUES (:id, :owner, :dataset, 'MF02 Outbox Review Product', clock_timestamp())'''),
+                {"id": self.ids["review_product"], "owner": self.ids["user"],
+                 "dataset": self.ids["review_dataset"]})
+            connection.execute(text('''INSERT INTO "ProductMapping"
+                (id, "ownerUserId", "reviewDatasetId", "salesDatasetId", "reviewProductId",
+                 "salesProductId", status, version, "createdByUserId", "createdAt", "updatedAt")
+                VALUES (:id, :owner, :review_dataset, :sales_dataset, :review_product,
+                        :sales_product, 'PENDING', 1, :owner, clock_timestamp(), clock_timestamp())'''),
+                {"id": self.ids["mapping"], "owner": self.ids["user"],
+                 "review_dataset": self.ids["review_dataset"], "sales_dataset": self.ids["dataset"],
+                 "review_product": self.ids["review_product"], "sales_product": self.ids["product"]})
+            connection.execute(text("SELECT set_config('app.user_id', :owner, true), set_config('app.mapping_reason', 'MF02 integration fixture validation', true)"),
+                               {"owner": self.ids["user"]})
+            connection.execute(text('''UPDATE "ProductMapping" SET status='VALIDATED' WHERE id=:id'''),
+                               {"id": self.ids["mapping"]})
+
+    def test_mapped_combined_insert_runs_existing_mapping_trigger_under_definer(self):
+        from sqlalchemy import text
+
+        self._create_validated_mapping_fixture()
+        result = self._generate(scope="MAPPED_COMBINED", product_mapping_id=self.ids["mapping"])
+        row = self.session.execute(text('''
+            SELECT scope::text AS scope, "productMappingId" AS mapping_id,
+                   "mappingVersion" AS mapping_version, "mappingReviewProductId" AS review_product_id,
+                   "mappingSalesProductId" AS sales_product_id, "isActive" AS active, "isStale" AS stale
+            FROM "Insight" WHERE id=:id
+        '''), {"id": result.insight_id}).mappings().one()
+        self.assertEqual(row["scope"], "MAPPED_COMBINED")
+        self.assertEqual(row["mapping_id"], self.ids["mapping"])
+        self.assertEqual(row["mapping_version"], 2)
+        self.assertEqual(row["review_product_id"], self.ids["review_product"])
+        self.assertEqual(row["sales_product_id"], self.ids["product"])
+        self.assertTrue(row["active"])
+        self.assertFalse(row["stale"])
+
+    def test_runtime_insight_write_boundary_and_helper_execute_acl(self):
+        from sqlalchemy import text
+
+        with self.engine.connect() as connection:
+            privileges = connection.execute(text("""
+                SELECT current_user AS role,
+                  has_table_privilege(current_user, 'public.\"Insight\"', 'SELECT') AS can_select,
+                  has_table_privilege(current_user, 'public.\"Insight\"', 'INSERT') AS can_insert,
+                  has_table_privilege(current_user, 'public.\"Insight\"', 'UPDATE') AS can_update,
+                  has_table_privilege(current_user, 'public.\"Insight\"', 'DELETE') AS can_delete,
+                  EXISTS (
+                    SELECT 1 FROM pg_attribute a
+                    WHERE a.attrelid='public.\"Insight\"'::regclass AND a.attnum>0 AND NOT a.attisdropped
+                      AND has_column_privilege(current_user, a.attrelid, a.attnum, 'INSERT')
+                  ) AS can_insert_any_column,
+                  EXISTS (
+                    SELECT 1 FROM pg_attribute a
+                    WHERE a.attrelid='public.\"Insight\"'::regclass AND a.attnum>0 AND NOT a.attisdropped
+                      AND has_column_privilege(current_user, a.attrelid, a.attnum, 'UPDATE')
+                  ) AS can_update_any_column,
+                  has_function_privilege(current_user, 'public.mf02_lock_insight_inputs(jsonb)', 'EXECUTE') AS lock_inputs,
+                  has_function_privilege(current_user, 'public.mf02_lock_insight_generation(text)', 'EXECUTE') AS lock_generation,
+                  has_function_privilege(current_user, 'public.mf02_apply_insight_lifecycle(text,jsonb)', 'EXECUTE') AS apply_lifecycle
+            """)).mappings().one()
+        self.assertEqual(privileges["role"], EXPECTED["role"])
+        self.assertTrue(privileges["can_select"])
+        self.assertFalse(privileges["can_insert"])
+        self.assertFalse(privileges["can_update"])
+        self.assertFalse(privileges["can_delete"])
+        self.assertFalse(privileges["can_insert_any_column"])
+        self.assertFalse(privileges["can_update_any_column"])
+        self.assertTrue(privileges["lock_inputs"])
+        self.assertTrue(privileges["lock_generation"])
+        self.assertTrue(privileges["apply_lifecycle"])
+
+    def test_security_definer_lifecycle_reactivates_and_stales_context(self):
+        from sqlalchemy import text
+        from sqlalchemy.exc import DBAPIError
+
+        first = self._generate()
+        # Simulate an inactive, non-stale historical generation using the
+        # disposable admin connection. The runtime must reactivate it only
+        # through the SECURITY DEFINER lifecycle helper.
+        with self.admin_engine.begin() as connection:
+            connection.execute(text('UPDATE "Insight" SET "isActive"=FALSE WHERE id=:id'),
+                               {"id": first.insight_id})
+
+        reactivated = self._generate()
+        self.assertEqual(reactivated.insight_id, first.insight_id)
+        reactivated_state = self.session.execute(text("""
+            SELECT "isActive", "isStale" FROM "Insight" WHERE id=:id
+        """), {"id": first.insight_id}).mappings().one()
+        self.assertTrue(reactivated_state["isActive"])
+        self.assertFalse(reactivated_state["isStale"])
+
+        row = self.session.execute(text("""
+            SELECT id, "generationKey" AS generation_key, "productId" AS product_id,
+                   "ownerUserId" AS owner_user_id, scope::text AS scope,
+                   "productMappingId" AS product_mapping_id, "mappingVersion" AS mapping_version,
+                   "mappingValidatedAt" AS mapping_validated_at,
+                   "mappingReviewProductId" AS mapping_review_product_id,
+                   "mappingSalesProductId" AS mapping_sales_product_id, freq,
+                   summary, "executiveSummary" AS executive_summary, insights, recommendations,
+                   "sentimentScore" AS sentiment, "sentimentAvailable" AS sentiment_available,
+                   "dominantIssue" AS issue, "demandTrend" AS trend,
+                   "demandGrowthPct" AS growth, "riskLevel" AS risk, "healthScore" AS health_score,
+                   "llmUsed" AS llm_used, "llmModel" AS model, confidence,
+                   "confidenceLabel" AS confidence_label, "confidenceMessage" AS confidence_message,
+                   "confidenceColor" AS confidence_color, "modelVersion" AS model_version,
+                   "createdAt" AS created_at, "updatedAt" AS updated_at
+            FROM "Insight" WHERE id=:id
+        """), {"id": first.insight_id}).mappings().one()
+        candidate = dict(row)
+        candidate["product_name"] = "MF02 Outbox Test Product"
+        candidate["source_lock_snapshot"] = {
+            "frequency": "D",
+            "scope": "SALES_ONLY",
+            "product": {
+                "id": self.ids["product"],
+                "name": "MF02 Outbox Test Product",
+                "owner_user_id": self.ids["user"],
+                "sales_dataset_id": self.ids["dataset"],
+            },
+            "mapping": None,
+        }
+        duplicate_generation = dict(candidate)
+        duplicate_generation["id"] = str(uuid.uuid4())
+        with self.assertRaises(DBAPIError):
+            self.session.execute(text("""
+                SELECT public.mf02_apply_insight_lifecycle('INSERT', CAST(:candidate AS jsonb))
+            """), {"candidate": json.dumps(duplicate_generation, default=lambda value: value.isoformat() if hasattr(value, "isoformat") else str(value))})
+        self.session.rollback()
+
+        replacement = dict(candidate)
+        replacement["id"] = str(uuid.uuid4())
+        replacement["generation_key"] = f"{candidate['generation_key']}:replacement"
+        replacement["created_at"] = datetime.utcnow()
+        replacement["updated_at"] = replacement["created_at"]
+        self.session.execute(text("""
+            SELECT public.mf02_apply_insight_lifecycle('INSERT', CAST(:candidate AS jsonb))
+        """), {"candidate": json.dumps(replacement, default=lambda value: value.isoformat() if hasattr(value, "isoformat") else str(value))})
+        self.session.commit()
+        self._record_fixture_id("insights", replacement["id"])
+
+        states = self.session.execute(text("""
+            SELECT id, "isActive" AS active, "isStale" AS stale
+            FROM "Insight" WHERE id IN (:first_id, :replacement_id)
+            ORDER BY id
+        """), {"first_id": first.insight_id, "replacement_id": replacement["id"]}).mappings().all()
+        by_id = {state["id"]: state for state in states}
+        self.assertFalse(by_id[first.insight_id]["active"])
+        self.assertTrue(by_id[first.insight_id]["stale"])
+        self.assertTrue(by_id[replacement["id"]]["active"])
+        self.assertFalse(by_id[replacement["id"]]["stale"])
+
+    def test_reactivation_rejects_stale_active_or_mismatched_target_context(self):
+        from sqlalchemy import text
+        from sqlalchemy.exc import DBAPIError
+
+        first = self._generate()
+        row = self.session.execute(text("""
+            SELECT id, "generationKey" AS generation_key, "productId" AS product_id,
+                   "ownerUserId" AS owner_user_id, scope::text AS scope,
+                   "productMappingId" AS product_mapping_id, "mappingVersion" AS mapping_version,
+                   "mappingValidatedAt" AS mapping_validated_at,
+                   "mappingReviewProductId" AS mapping_review_product_id,
+                   "mappingSalesProductId" AS mapping_sales_product_id, freq
+            FROM "Insight" WHERE id=:id
+        """), {"id": first.insight_id}).mappings().one()
+        candidate = dict(row)
+        candidate["product_name"] = "MF02 Outbox Test Product"
+        candidate["source_lock_snapshot"] = {
+            "frequency": "D",
+            "scope": "SALES_ONLY",
+            "product": {
+                "id": self.ids["product"],
+                "name": "MF02 Outbox Test Product",
+                "owner_user_id": self.ids["user"],
+                "sales_dataset_id": self.ids["dataset"],
+            },
+            "mapping": None,
+        }
+
+        def assert_rejected(payload):
+            with self.assertRaises(DBAPIError):
+                self.session.execute(text("""
+                    SELECT public.mf02_apply_insight_lifecycle('REACTIVATE', CAST(:candidate AS jsonb))
+                """), {"candidate": json.dumps(payload, default=lambda value: value.isoformat() if hasattr(value, "isoformat") else str(value))})
+            self.session.rollback()
+
+        for field, value in (
+            ("owner_user_id", "another-owner"),
+            ("product_id", "another-product"),
+            ("scope", "MAPPED_COMBINED"),
+            ("freq", "W"),
+            ("product_mapping_id", "another-mapping"),
+            ("mapping_version", 2),
+            ("mapping_validated_at", "2026-12-01T00:00:00"),
+            ("mapping_review_product_id", "another-review-product"),
+            ("mapping_sales_product_id", "another-sales-product"),
+        ):
+            altered = dict(candidate)
+            altered[field] = value
+            assert_rejected(altered)
+
+        wrong_generation = dict(candidate)
+        wrong_generation["generation_key"] = f"{candidate['generation_key']}:wrong"
+        assert_rejected(wrong_generation)
+
+        # An already-active row is not a reactivation target.
+        assert_rejected(candidate)
+
+        with self.admin_engine.begin() as connection:
+            connection.execute(text("""
+                UPDATE "Insight" SET "isActive"=FALSE, "isStale"=TRUE,
+                    "staleAt"=clock_timestamp(), "staleReason"='integration stale target'
+                WHERE id=:id
+            """), {"id": first.insight_id})
+        assert_rejected(candidate)
+
+    def test_security_definer_rejects_candidate_without_verified_source_snapshot(self):
+        from sqlalchemy import text
+        from sqlalchemy.exc import DBAPIError
+
+        candidate = {
+            "id": str(uuid.uuid4()),
+            "generation_key": "mf05-insight-v1:untrusted-candidate",
+            "product_id": self.ids["product"],
+            "owner_user_id": self.ids["user"],
+            "product_name": "MF02 Outbox Test Product",
+            "scope": "SALES_ONLY",
+            "freq": "D",
+        }
+        with self.assertRaises(DBAPIError):
+            self.session.execute(text("""
+                SELECT public.mf02_apply_insight_lifecycle('INSERT', CAST(:candidate AS jsonb))
+            """), {"candidate": json.dumps(candidate)})
+        self.session.rollback()
 
     def test_new_insight_and_completion_event_commit_together(self):
         result = self._generate()

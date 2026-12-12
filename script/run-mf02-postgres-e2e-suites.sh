@@ -38,7 +38,7 @@ run_python_suite() {
   local title="$1" flag="$2" module="$3" log total skipped passed failed failures errors command
   log="$(mktemp)"
   command="(cd ai-service && PYTHON_DOTENV_DISABLED=1 PYTHONPATH=. DATABASE_URL=\$MF02_RUNTIME_DATABASE_URL $flag=1 python -B -m unittest -v $module)"
-  if (cd ai-service && env PYTHON_DOTENV_DISABLED=1 PYTHONPATH=. DATABASE_URL="$MF02_RUNTIME_DATABASE_URL" "$flag=1" python -B -m unittest -v "$module") >"$log" 2>&1; then
+  if (cd ai-service && env PYTHON_DOTENV_DISABLED=1 PYTHONPATH=. DATABASE_URL="$MF02_RUNTIME_DATABASE_URL" MF02_ADMIN_DATABASE_URL="${MF02_ADMIN_DATABASE_URL:?disposable admin URL is required for fixture cleanup}" "$flag=1" python -B -m unittest -v "$module") >"$log" 2>&1; then
     total="$(sed -nE 's/^Ran ([0-9]+) tests?.*/\1/p' "$log" | tail -n 1)"
     skipped="$(sed -nE 's/.*skipped=([0-9]+).*/\1/p' "$log" | tail -n 1)"
     total="${total:-0}"; skipped="${skipped:-0}"; passed="$((total - skipped))"

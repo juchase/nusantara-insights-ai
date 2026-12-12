@@ -97,25 +97,6 @@ class InsightPersistenceResult:
 class SqlAlchemyInsightRepository:
     """The single atomic lifecycle and persistence boundary for Insight rows."""
 
-    insert_sql = text("""
-        INSERT INTO "Insight" (
-            id, "generationKey", "productId", scope, "productMappingId", "mappingVersion",
-            "mappingValidatedAt", "mappingReviewProductId", "mappingSalesProductId",
-            "isActive", "isStale", summary, "executiveSummary", insights, recommendations,
-            "sentimentScore", "sentimentAvailable", "dominantIssue", "demandTrend", "demandGrowthPct",
-            "riskLevel", "healthScore", "llmUsed", "llmModel", "confidence",
-            "confidenceLabel", "confidenceMessage", "confidenceColor", "freq",
-            "modelVersion", "createdAt", "updatedAt"
-        ) VALUES (
-            :id, :generation_key, :product_id, CAST(:scope AS "InsightScope"), :product_mapping_id, :mapping_version,
-            :mapping_validated_at, :mapping_review_product_id, :mapping_sales_product_id,
-            TRUE, FALSE, :summary, :executive_summary, :insights, :recommendations,
-            :sentiment, :sentiment_available, :issue, :trend, :growth, :risk, :health_score,
-            :llm_used, :model, :confidence, :confidence_label, :confidence_message,
-            :confidence_color, CAST(:freq AS text), :model_version, :created_at, :updated_at
-        )
-    """)
-
     outbox_insert_sql = text('''
         INSERT INTO "NotificationOutbox" (
             id, "eventKey", "insightId", "eventType", "ownerUserId", payload, "updatedAt"
@@ -125,27 +106,6 @@ class SqlAlchemyInsightRepository:
             :owner_user_id, CAST(:payload AS jsonb), CURRENT_TIMESTAMP
         )
         ON CONFLICT DO NOTHING
-    ''')
-
-    generation_row_sql = text('''
-        SELECT id, "generationKey" AS generation_key, "productId" AS product_id,
-               scope::text AS scope, "productMappingId" AS product_mapping_id,
-               "mappingVersion" AS mapping_version,
-               "mappingValidatedAt" AS mapping_validated_at,
-               "mappingReviewProductId" AS mapping_review_product_id,
-               "mappingSalesProductId" AS mapping_sales_product_id,
-               "freq"::text AS freq, "isActive" AS is_active, "isStale" AS is_stale,
-               summary, "executiveSummary" AS executive_summary, insights, recommendations,
-               "sentimentScore" AS sentiment, "sentimentAvailable" AS sentiment_available,
-               "dominantIssue" AS issue,
-               "demandTrend" AS trend, "demandGrowthPct" AS growth,
-               "riskLevel" AS risk, "healthScore" AS health_score,
-               "llmUsed" AS llm_used, "llmModel" AS model, confidence,
-               "confidenceLabel" AS confidence_label,
-               "confidenceMessage" AS confidence_message,
-               "confidenceColor" AS confidence_color,
-               "modelVersion" AS model_version
-        FROM "Insight" WHERE "generationKey"=:generation_key FOR UPDATE
     ''')
 
     context_lock_sql = text("SELECT pg_advisory_xact_lock(:lock_key)")
@@ -204,18 +164,11 @@ class SqlAlchemyInsightRepository:
         )
         return row_context == active_context and row_provenance == expected_provenance
 
-    def _lock_and_validate_inputs(self, db, snapshot) -> None:
-        """Lock and validate all fingerprint sources through the outer transaction.
-
-        PostgreSQL requires UPDATE privilege for row-locking SELECTs. The runtime
-        role deliberately has no UPDATE privilege on source tables, so a single
-        reviewed SECURITY DEFINER function performs the same locks under a
-        NOLOGIN owner with column-limited privileges. It returns only a status,
-        never source rows.
-        """
+    def _source_lock_snapshot(self, snapshot) -> dict[str, Any]:
+        """Build the exact database-verifiable source snapshot for MF-02 helpers."""
         product = snapshot.product
         mapping = snapshot.mapping
-        payload = {
+        return {
             "frequency": snapshot.frequency,
             "scope": snapshot.scope,
             "product": {
@@ -236,6 +189,17 @@ class SqlAlchemyInsightRepository:
                 "validated_at": mapping.validated_at.isoformat() if mapping.validated_at else None,
             },
         }
+
+    def _lock_and_validate_inputs(self, db, snapshot) -> None:
+        """Lock and validate fingerprint sources through the outer transaction.
+
+        PostgreSQL requires UPDATE privilege for row-locking SELECTs. The runtime
+        role deliberately has no UPDATE privilege on source tables, so a single
+        reviewed SECURITY DEFINER function performs the same locks under a
+        NOLOGIN owner with column-limited privileges. It returns only a status,
+        never source rows.
+        """
+        payload = self._source_lock_snapshot(snapshot)
         status = db.execute(
             text("SELECT public.mf02_lock_insight_inputs(CAST(:snapshot AS jsonb))"),
             {"snapshot": json.dumps(payload, separators=(",", ":"))},
@@ -256,28 +220,17 @@ class SqlAlchemyInsightRepository:
             409,
         )
 
-    def _deactivate_context(self, db, active_context, *, except_id=None):
-        mapping_clause = '"productMappingId"=:mapping_id' if active_context["product_mapping_id"] else '"productMappingId" IS NULL'
-        except_clause = 'AND id<>:except_id' if except_id else ""
-        params = {
-            "product_id": active_context["product_id"],
-            "scope": active_context["scope"],
-            "frequency": active_context["frequency"],
-            "mapping_id": active_context["product_mapping_id"],
-            "now": datetime.now(),
-        }
-        if except_id:
-            params["except_id"] = except_id
-        db.execute(text(f'''
-            UPDATE "Insight"
-            SET "isActive"=FALSE, "isStale"=TRUE, "staleAt"=:now,
-                "staleReason"='superseded by a newer generation', "updatedAt"=:now
-            WHERE "productId"=:product_id
-              AND scope=CAST(:scope AS "InsightScope")
-              AND freq IS NOT DISTINCT FROM CAST(:frequency AS text)
-              AND {mapping_clause}
-              AND "isActive" AND NOT "isStale" {except_clause}
-        '''), params)
+    def _candidate_json(self, record):
+        return json.dumps(record, ensure_ascii=False, separators=(",", ":"), default=lambda value: value.isoformat() if hasattr(value, "isoformat") else str(value))
+
+    def _apply_lifecycle(self, db, action, record, snapshot):
+        candidate = dict(record)
+        candidate["source_lock_snapshot"] = self._source_lock_snapshot(snapshot)
+        raw = db.execute(text("SELECT public.mf02_apply_insight_lifecycle(:action, CAST(:candidate AS jsonb))::text"), {
+            "action": action,
+            "candidate": self._candidate_json(candidate),
+        }).scalar_one()
+        return json.loads(raw) if isinstance(raw, str) else raw
 
     def _persisted_record(self, record):
         return {
@@ -296,7 +249,11 @@ class SqlAlchemyInsightRepository:
         }
 
     def _row_record(self, row):
-        return dict(row._mapping) if hasattr(row, "_mapping") else dict(zip(row.keys(), row))
+        if isinstance(row, dict):
+            return row
+        if hasattr(row, "_mapping"):
+            return dict(row._mapping)
+        return dict(zip(row.keys(), row))
 
     def _result(self, insight_id, reused, record):
         return InsightPersistenceResult(str(insight_id), reused, self._persisted_record(record))
@@ -339,12 +296,28 @@ class SqlAlchemyInsightRepository:
                 "payload": payload,
             })
 
-    def _insert_insight_and_outbox(self, db, record) -> None:
-        db.execute(self.insert_sql, record)
+    def _insert_insight_and_outbox(self, db, record, snapshot) -> None:
+        self._apply_lifecycle(db, "INSERT", record, snapshot)
         self._enqueue_notification_outbox(db, record)
 
     def _load_generation_row(self, db, generation_key):
-        return db.execute(self.generation_row_sql, {"generation_key": generation_key}).fetchone()
+        rows = db.execute(
+            text("SELECT locked.record::text FROM public.mf02_lock_insight_generation(:generation_key) AS locked(record)"),
+            {"generation_key": generation_key},
+        ).fetchall()
+        if len(rows) > 1:
+            raise CanonicalInsightError(
+                "GENERATION_KEY_AMBIGUOUS",
+                "Generation key memiliki lebih dari satu baris; persistensi dihentikan secara aman",
+                409,
+            )
+        if not rows:
+            return None
+        raw = rows[0][0]
+        value = json.loads(raw) if isinstance(raw, str) else raw
+        if value.get("mapping_validated_at"):
+            value["mapping_validated_at"] = datetime.fromisoformat(value["mapping_validated_at"])
+        return value
 
     def _run_lifecycle(self, db, record, active_context, snapshot, validate_fingerprint):
         self._validate_candidate(record, active_context, snapshot)
@@ -363,23 +336,14 @@ class SqlAlchemyInsightRepository:
                 raise CanonicalInsightError("GENERATION_STALE", "Generasi Insight yang sama sudah stale dan tidak dapat diaktifkan ulang", 409)
             if row["is_active"]:
                 self._enqueue_notification_outbox(db, record, insight_id=row["id"])
-                db.commit()
                 return self._result(row["id"], True, row)
-            self._deactivate_context(db, active_context, except_id=row["id"])
-            db.execute(text('''
-                UPDATE "Insight"
-                SET "isActive"=TRUE, "isStale"=FALSE, "staleAt"=NULL,
-                    "staleReason"=NULL, "updatedAt"=:now
-                WHERE id=:id AND "generationKey"=:generation_key AND NOT "isStale"
-            '''), {"now": datetime.now(), "id": row["id"], "generation_key": record["generation_key"]})
+            persisted_row = self._apply_lifecycle(db, "REACTIVATE", record | {"id": row["id"]}, snapshot)
             self._enqueue_notification_outbox(db, record, insight_id=row["id"])
-            db.commit()
-            return self._result(row["id"], True, row)
+            return self._result(row["id"], True, persisted_row)
 
-        self._deactivate_context(db, active_context)
-        self._insert_insight_and_outbox(db, record)
-        db.commit()
-        return self._result(record["id"], False, record)
+        persisted_row = self._apply_lifecycle(db, "INSERT", record, snapshot)
+        self._enqueue_notification_outbox(db, record)
+        return self._result(record["id"], False, persisted_row)
 
     def _reuse_conflict_winner(self, db, record, active_context, snapshot, validate_fingerprint):
         db.execute(self.context_lock_sql, {"lock_key": self._context_lock_key(active_context)})
@@ -394,14 +358,28 @@ class SqlAlchemyInsightRepository:
         if not self._row_matches_context(row, active_context, snapshot) or not row["is_active"] or row["is_stale"]:
             raise CanonicalInsightError("GENERATION_CONFLICT", "Pemenang konflik tidak valid untuk active context", 409)
         self._enqueue_notification_outbox(db, record, insight_id=row["id"])
-        db.commit()
         return self._result(row["id"], True, row)
+
+    @staticmethod
+    def _is_recoverable_insight_conflict(exc: IntegrityError) -> bool:
+        """Only retry known Insight identity uniqueness conflicts after rollback."""
+        original = getattr(exc, "orig", None)
+        sqlstate = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+        diagnostic = getattr(original, "diag", None)
+        constraint = getattr(diagnostic, "constraint_name", None)
+        return sqlstate == "23505" and constraint in {
+            "Insight_pkey",
+            "Insight_id_ownerUserId_key",
+            "Insight_generationKey_conflict",
+        }
 
     def persist_lifecycle(self, db, record, *, active_context, generation_snapshot, validate_fingerprint):
         try:
             return self._run_lifecycle(db, record, active_context, generation_snapshot, validate_fingerprint)
         except IntegrityError as exc:
             db.rollback()
+            if not self._is_recoverable_insight_conflict(exc):
+                raise
             try:
                 winner = self._reuse_conflict_winner(db, record, active_context, generation_snapshot, validate_fingerprint)
                 if winner is not None:
@@ -410,7 +388,7 @@ class SqlAlchemyInsightRepository:
                 db.rollback()
                 raise
             db.rollback()
-            raise exc
+            raise
         except Exception:
             db.rollback()
             raise

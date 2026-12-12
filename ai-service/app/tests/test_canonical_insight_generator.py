@@ -1,3 +1,4 @@
+import json
 import importlib.util
 import sys
 import types
@@ -351,12 +352,14 @@ class CanonicalGeneratorTests(unittest.TestCase):
         self.assertIsNone(repository.persisted[0]["sentiment_available"])
         self.assertIsNone(reused.response["sentiment_available"])
 
-    def test_repository_insert_binds_score_and_availability_in_one_statement(self):
+    def test_repository_routes_insight_persistence_through_security_definer_helper(self):
         repository = canonical.SqlAlchemyInsightRepository()
-        statement = str(repository.insert_sql)
-        self.assertIn('"sentimentScore", "sentimentAvailable"', statement)
-        self.assertIn(":sentiment, :sentiment_available", statement)
-        persisted = repository._persisted_record({"sentiment": 0, "sentiment_available": True})
+        self.assertFalse(hasattr(repository, "insert_sql"))
+        self.assertFalse(hasattr(repository, "generation_row_sql"))
+        candidate = {"sentiment": 0, "sentiment_available": True}
+        encoded = repository._candidate_json(candidate)
+        self.assertIn('"sentiment_available":true', encoded)
+        persisted = repository._persisted_record(candidate)
         self.assertEqual(persisted["sentiment"], 0)
         self.assertIs(persisted["sentiment_available"], True)
 
@@ -381,7 +384,7 @@ class CanonicalGeneratorTests(unittest.TestCase):
             def execute(self, statement, params=None):
                 rendered = str(statement)
                 self.statements.append(rendered)
-                if rendered.lstrip().upper().startswith('INSERT INTO "INSIGHT"'):
+                if "mf02_apply_insight_lifecycle" in rendered:
                     self.insert_params = params
                     raise RuntimeError("injected atomic insert failure")
                 return types.SimpleNamespace(fetchone=lambda: None, fetchall=lambda: [])
@@ -397,8 +400,9 @@ class CanonicalGeneratorTests(unittest.TestCase):
             )
         self.assertEqual(db.rollbacks, 1)
         self.assertEqual(db.commits, 0)
-        self.assertIs(db.insert_params["sentiment_available"], True)
-        self.assertIn('"sentimentScore", "sentimentAvailable"', str(repository.insert_sql))
+        candidate = json.loads(db.insert_params["candidate"])
+        self.assertIs(candidate["sentiment_available"], True)
+        self.assertEqual(db.insert_params["action"], "INSERT")
 
     def test_missing_mapping_id_is_rejected_before_forecast_or_persistence(self):
         deps, repository, calls = dependencies()
@@ -915,7 +919,10 @@ class CanonicalGeneratorTests(unittest.TestCase):
             _mapping = row
 
         repository = canonical.SqlAlchemyInsightRepository()
-        repository._run_lifecycle = Mock(side_effect=IntegrityError("insert", {}, RuntimeError("unique conflict")))
+        unique_violation = types.SimpleNamespace(
+            pgcode="23505", diag=types.SimpleNamespace(constraint_name="Insight_pkey"),
+        )
+        repository._run_lifecycle = Mock(side_effect=IntegrityError("insert", {}, unique_violation))
         repository._lock_and_validate_inputs = Mock()
         repository._load_generation_row = Mock(return_value=Row())
         db = FakeDB()
@@ -924,10 +931,40 @@ class CanonicalGeneratorTests(unittest.TestCase):
             validate_fingerprint=lambda: snapshot,
         )
         self.assertEqual(db.rollbacks, 1)
-        self.assertEqual(db.commits, 1)
+        self.assertEqual(db.commits, 0)
         self.assertTrue(reused.reused)
         self.assertEqual(reused.insight_id, generated.insight_id)
         repository._load_generation_row.assert_called_once_with(db, generated.generation_key)
+
+    def test_generation_key_conflict_is_an_explicit_recoverable_identity_conflict(self):
+        error = IntegrityError(
+            "insert", {}, types.SimpleNamespace(
+                pgcode="23505", diag=types.SimpleNamespace(constraint_name="Insight_generationKey_conflict"),
+            ),
+        )
+        self.assertTrue(canonical.SqlAlchemyInsightRepository._is_recoverable_insight_conflict(error))
+
+    def test_unrelated_integrity_error_is_not_conflict_recovered(self):
+        deps, _, _ = dependencies(scope="SALES_ONLY")
+        generated = canonical.generate_canonical_insight(
+            FakeDB(), canonical.InsightGenerationInput("sales-1", "D", "SALES_ONLY", "owner-1"), dependencies=deps,
+        )
+        snapshot = deps.repository.persisted[0]["generation_snapshot"]
+        record = {**deps.repository.persisted[0], "generation_key": generated.generation_key}
+        repository = canonical.SqlAlchemyInsightRepository()
+        foreign_key_violation = types.SimpleNamespace(
+            pgcode="23503", diag=types.SimpleNamespace(constraint_name="Insight_product_owner_fkey"),
+        )
+        repository._run_lifecycle = Mock(side_effect=IntegrityError("insert", {}, foreign_key_violation))
+        repository._reuse_conflict_winner = Mock()
+        db = FakeDB()
+        with self.assertRaises(IntegrityError):
+            repository.persist_lifecycle(
+                db, record, active_context=generated.active_context, generation_snapshot=snapshot,
+                validate_fingerprint=lambda: snapshot,
+            )
+        self.assertEqual(db.rollbacks, 1)
+        repository._reuse_conflict_winner.assert_not_called()
 
 
 class AdapterTests(unittest.TestCase):
@@ -971,8 +1008,74 @@ class AdapterTests(unittest.TestCase):
             ("INSERT", "UPDATE", "DELETE")
         ) for statement in db.statements))
 
+    def test_product_rebuild_owns_commit_and_rollback(self):
+        result = types.SimpleNamespace(
+            insight_id="insight-1", product_name="Produk", scope="SALES_ONLY", frequency="D",
+        )
+
+        class Session(FakeDB):
+            def __init__(self):
+                super().__init__(FakeProductRow("sales-1", "Produk", "owner-1", "SALES", "dataset-1", "dataset-1", "owner-1"))
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        success_session = Session()
+        with patch.object(rebuild_product, "SessionLocal", return_value=success_session), \
+             patch.object(rebuild_product, "resolve_adapter_mapping_context", return_value=("SALES_ONLY", None)), \
+             patch.object(rebuild_product, "generate_canonical_insight", return_value=result):
+            rebuild_product.rebuild_product("sales-1")
+        self.assertEqual(success_session.commits, 1)
+        self.assertEqual(success_session.rollbacks, 0)
+        self.assertTrue(success_session.closed)
+
+        failed_session = Session()
+        with patch.object(rebuild_product, "SessionLocal", return_value=failed_session), \
+             patch.object(rebuild_product, "resolve_adapter_mapping_context", return_value=("SALES_ONLY", None)), \
+             patch.object(rebuild_product, "generate_canonical_insight", side_effect=RuntimeError("failed")):
+            with self.assertRaisesRegex(RuntimeError, "failed"):
+                rebuild_product.rebuild_product("sales-1")
+        self.assertEqual(failed_session.commits, 0)
+        self.assertEqual(failed_session.rollbacks, 1)
+        self.assertTrue(failed_session.closed)
+
+    def test_bulk_rebuild_commits_each_success_before_next_product(self):
+        class Session:
+            def __init__(self):
+                self.commits = 0
+                self.rollbacks = 0
+                self.closed = False
+
+            def execute(self, *_args, **_kwargs):
+                return types.SimpleNamespace(fetchall=lambda: [("sales-1",), ("sales-2",)])
+
+            def commit(self):
+                self.commits += 1
+
+            def rollback(self):
+                self.rollbacks += 1
+
+            def close(self):
+                self.closed = True
+
+        session = Session()
+        successful = types.SimpleNamespace(
+            insight_id="insight-1", product_name="Produk 1", scope="SALES_ONLY", frequency="D",
+        )
+        with patch.object(rebuild_user, "SessionLocal", return_value=session), \
+             patch.object(rebuild_user, "generate_insight_for_product", side_effect=[successful, RuntimeError("failed")]):
+            result = rebuild_user.rebuild_user("owner-1")
+        self.assertEqual(result["succeeded"], [successful])
+        self.assertEqual(len(result["failed"]), 1)
+        self.assertEqual(session.commits, 1)
+        self.assertEqual(session.rollbacks, 1)
+        self.assertTrue(session.closed)
+
     def test_user_and_legacy_script_are_adapters_not_separate_writers(self):
-        session = types.SimpleNamespace(statements=[], close=lambda: None)
+        session = types.SimpleNamespace(
+            statements=[], close=lambda: None, commit=Mock(), rollback=Mock(),
+        )
 
         def record_product_query(statement, *args, **kwargs):
             session.statements.append(str(statement))
@@ -992,9 +1095,10 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(generate.call_args.kwargs["owner_user_id"], "owner-1")
         self.assertEqual(legacy_script.main, rebuild_user.main)
         self.assert_adapter_did_not_persist_insight(session)
+        session.commit.assert_called_once()
 
     def test_low_confidence_adapter_delegates_validated_mapping_to_shared_product_adapter(self):
-        db = types.SimpleNamespace(rollback=Mock(), close=Mock(), execute=Mock())
+        db = types.SimpleNamespace(rollback=Mock(), commit=Mock(), close=Mock(), execute=Mock())
         result_item = types.SimpleNamespace(
             insight_id="insight-1", product_name="Produk", scope="MAPPED_COMBINED", frequency="W",
             generation_key="mf05-insight-v1:low-confidence-key", response={"confidence": 55},
@@ -1026,6 +1130,7 @@ class AdapterTests(unittest.TestCase):
             product_mapping_id="mapping-1", owner_user_id="owner-1",
         )
         db.execute.assert_not_called()
+        db.commit.assert_called_once()
         db.close.assert_called_once()
 
     def test_low_confidence_ambiguous_mapping_fails_closed_before_generation(self):
