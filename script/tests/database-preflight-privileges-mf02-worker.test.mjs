@@ -18,7 +18,7 @@ const tables = [
 const types = [
   "DatasetType", "DatasetStatus", "DatasetUploadRunStatus", "DatasetProcessingStageType",
   "DatasetProcessingStageStatus", "DownstreamAttemptKind", "DownstreamAttemptStatus",
-  "InsightScope", "NotificationOutboxEventType", "NotificationOutboxStatus",
+  "InsightScope", "ProductMappingStatus", "NotificationOutboxEventType", "NotificationOutboxStatus",
 ];
 const publicTypes = [...types, "ForecastFrequency"];
 const updateColumns = {
@@ -60,7 +60,9 @@ function makeSnapshot() {
       runtime_execute_grantable: false, runtime_execute_grantor: target.lockFunctionOwner }],
     lockOwnerPrivileges: [],
     lockOwnerRelations: [],
-    lockOwnerTypes: publicTypes.map((type_name) => ({ type_name, can_use: type_name === "ForecastFrequency" })),
+    lockOwnerTypes: publicTypes.map((type_name) => ({
+      type_name, can_use: ["ForecastFrequency", "InsightScope", "ProductMappingStatus"].includes(type_name),
+    })),
     lockOwnerOwnedObjects: [{ class_name: "pg_proc", is_approved_function: true }],
     roles: [target.role, target.migrationRole, target.lockFunctionOwner].map((role_name) => ({
       role_name, can_login: true, is_superuser: false,
@@ -124,8 +126,12 @@ function makeSnapshot() {
       grantee_name: target.lockFunctionOwner, grantor_name: "postgres", privilege_type: "UPDATE", is_grantable: false });
   }
   snapshot.acls.push(
-    { object_type: "type", object_name: "ForecastFrequency", owner_name: "juchase",
-      grantee_name: target.lockFunctionOwner, grantor_name: "postgres", privilege_type: "USAGE", is_grantable: false },
+    ...["ForecastFrequency", "InsightScope", "ProductMappingStatus"].map((object_name) => ({
+      object_type: "type", object_name, owner_name: "juchase",
+      grantee_name: target.lockFunctionOwner, grantor_name: "postgres", privilege_type: "USAGE", is_grantable: false,
+    })),
+    { object_type: "type", object_name: "ProductMappingStatus", owner_name: "juchase",
+      grantee_name: target.role, grantor_name: "juchase", privilege_type: "USAGE", is_grantable: false },
     { object_type: "function", object_name: target.lockFunction, owner_name: target.lockFunctionOwner,
       grantee_name: target.lockFunctionOwner, grantor_name: target.lockFunctionOwner, privilege_type: "EXECUTE", is_grantable: false },
     { object_type: "function", object_name: target.lockFunction, owner_name: target.lockFunctionOwner,
@@ -182,6 +188,23 @@ test("complete worker target privilege snapshot passes through catalog adapter",
     "ACL inventory excludes array types whose ACLs are controlled by the element");
   assert.match(seen.find(({ name }) => name === "migrationFunctionDefaults").sql, /defaclobjtype\s*=\s*'f'/);
   assert.match(seen.find(({ name }) => name === "functions").sql, /x\.grantee\s*=\s*0[\s\S]*?PUBLIC|public_execute/);
+});
+
+test("runtime ProductMappingStatus USAGE is explicitly allowed", async (t) => {
+  const clean = makeSnapshot();
+  assert.equal((await verifyWorkerDatabasePreflight(fakeAdapter(clean), target)).status, "PASS");
+
+  await t.test("missing effective runtime USAGE fails closed", () => {
+    const snapshot = makeSnapshot();
+    snapshot.types.find((row) => row.type_name === "ProductMappingStatus").can_use = false;
+    return rejected(snapshot, /required enum\/type USAGE is missing: ProductMappingStatus/);
+  });
+
+  await t.test("unapproved effective runtime type USAGE remains rejected", () => {
+    const snapshot = makeSnapshot();
+    snapshot.types.push({ type_name: "UnreviewedEnum", owner_name: "juchase", type_kind: "e", can_use: true });
+    return rejected(snapshot, /unexpected effective type USAGE: UnreviewedEnum/);
+  });
 });
 
 test("runtime Insight privilege contract is read-only", async (t) => {
@@ -380,7 +403,7 @@ test("global migration function defaults and post-migration function ACLs are di
     });
     await t.test("non-required enum USAGE rejected", () => {
       const snapshot = makeSnapshot();
-      snapshot.lockOwnerTypes.find((row) => row.type_name === "InsightScope").can_use = true;
+      snapshot.lockOwnerTypes.find((row) => row.type_name === "DatasetType").can_use = true;
       return rejected(snapshot, /effective lock-owner type privilege/);
     });
   });
