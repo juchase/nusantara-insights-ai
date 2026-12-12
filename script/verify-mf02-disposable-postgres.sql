@@ -46,6 +46,21 @@ BEGIN
      OR EXISTS (SELECT 1 FROM public."_prisma_migrations" WHERE finished_at IS NULL AND rolled_back_at IS NULL) THEN
     RAISE EXCEPTION 'MF-02 final verification failed: migration history';
   END IF;
+  IF (
+    SELECT count(*)
+    FROM pg_attribute a
+    JOIN pg_class c ON c.oid = a.attrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relname = 'DatasetProcessingStageAttempt'
+      AND a.attnum > 0
+      AND NOT a.attisdropped
+      AND a.attname = ANY(ARRAY[
+        'actualModelUsed', 'fallbackOccurred', 'fallbackReasonCode', 'actualEffectiveParameters'
+      ])
+  ) <> 4 THEN
+    RAISE EXCEPTION 'MF-02 final verification failed: stage attempt execution metadata columns';
+  END IF;
   IF EXISTS (
     SELECT 1 FROM pg_database d
     WHERE has_database_privilege('nusantara_mf02_test', d.oid, 'CREATE')
