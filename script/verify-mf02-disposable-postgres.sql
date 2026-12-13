@@ -95,7 +95,32 @@ BEGIN
     SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
     WHERE n.nspname='public'
       AND pg_get_userbyid(p.proowner) NOT IN ('juchase','postgres','nusantara_mf02_migrator')
+      AND p.oid NOT IN (
+        SELECT allowed.oid
+        FROM unnest(ARRAY[
+          to_regprocedure('public.mf02_lock_insight_inputs(jsonb)')::oid,
+          to_regprocedure('public.mf02_lock_insight_generation(text)')::oid,
+          to_regprocedure('public.mf02_apply_insight_lifecycle(text,jsonb)')::oid
+        ]) AS allowed(oid)
+        WHERE allowed.oid IS NOT NULL
+      )
   ) THEN RAISE EXCEPTION 'MF-02 final verification failed: public object owner'; END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM (VALUES
+      (to_regprocedure('public.mf02_lock_insight_inputs(jsonb)')::oid),
+      (to_regprocedure('public.mf02_lock_insight_generation(text)')::oid),
+      (to_regprocedure('public.mf02_apply_insight_lifecycle(text,jsonb)')::oid)
+    ) AS expected(oid)
+    LEFT JOIN pg_proc p ON p.oid=expected.oid
+    WHERE expected.oid IS NULL
+       OR p.oid IS NULL
+       OR p.pronamespace <> 'public'::regnamespace
+       OR pg_get_userbyid(p.proowner) <> 'nusantara_mf02_lock_owner'
+       OR NOT p.prosecdef
+  )
+  THEN RAISE EXCEPTION 'MF-02 final verification failed: lock function ownership'; END IF;
   IF EXISTS (
     SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
     WHERE n.nspname='public' AND (
