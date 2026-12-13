@@ -1,8 +1,7 @@
-
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-from app.utils.database_url import load_database_url, sqlalchemy_database_url
 
+from app.utils.database_url import load_database_url, sqlalchemy_database_url
 
 DATABASE_URL = load_database_url()
 
@@ -16,3 +15,12 @@ SessionLocal = sessionmaker(
     autoflush=False,
     bind=engine,
 )
+
+
+def get_db():
+    """Yield a request-scoped session from the shared application engine."""
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()

@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 
 utils_db = types.ModuleType("app.utils.db")
 utils_db.SessionLocal = Mock(name="SessionLocal")
+utils_db.get_db = lambda: None
 sys.modules.setdefault("app.utils.db", utils_db)
 
 database_module = types.ModuleType("database")
@@ -978,9 +979,8 @@ class AdapterTests(unittest.TestCase):
             product_name="Produk", owner_user_id="owner-1", risk_level="low",
         )
         with patch.object(insight_route.os, "getenv", return_value="stubbed-secret"), \
-             patch.object(insight_route, "resolve_adapter_mapping_context", return_value=("MAPPED_COMBINED", "mapping-1")), \
-             patch.object(insight_route, "generate_canonical_insight", return_value=result) as generate, \
-             patch.object(insight_route, "_send_completion_notifications"):
+            patch.object(insight_route, "resolve_adapter_mapping_context", return_value=("MAPPED_COMBINED", "mapping-1")), \
+            patch.object(insight_route, "generate_canonical_insight", return_value=result) as generate:
             response = insight_route.generate_insight_from_saved_forecast(
                 "sales-1", payload={"frequency": "W", "scope": "MAPPED_COMBINED", "productMappingId": "mapping-1"},
                 x_internal_api_secret="stubbed-secret", db=db,

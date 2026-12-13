@@ -280,9 +280,8 @@ class InsightMappingContractTests(unittest.TestCase):
         db = InsightSession()
         result = type("Result", (), {"response": {"scope": "MAPPED_COMBINED"}, "product_name": "Produk", "owner_user_id": "owner-1", "risk_level": "low"})()
         with patch.object(insight_route.os, "getenv", return_value="internal-test-secret"), \
-             patch.object(insight_route, "resolve_adapter_mapping_context", return_value=("MAPPED_COMBINED", "mapping-2")), \
-             patch.object(insight_route, "generate_canonical_insight", return_value=result) as generate, \
-             patch.object(insight_route, "_send_completion_notifications"):
+            patch.object(insight_route, "resolve_adapter_mapping_context", return_value=("MAPPED_COMBINED", "mapping-2")), \
+            patch.object(insight_route, "generate_canonical_insight", return_value=result) as generate:
             response = insight_route.generate_insight_from_saved_forecast(
                 "sales-product-1",
                 payload={"frequency": "D", "scope": "MAPPED_COMBINED", "productMappingId": "mapping-2"},

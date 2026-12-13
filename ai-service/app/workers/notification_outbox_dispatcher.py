@@ -111,7 +111,7 @@ class NotificationOutboxDispatcherRuntime:
         claim: Callable = claim_pending_notification_outbox,
         recover: Callable = recover_expired_notification_outbox,
         finalize_failure: Callable = finalize_notification_outbox_failure,
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
         worker_id: str | None = None,
     ):
@@ -121,10 +121,11 @@ class NotificationOutboxDispatcherRuntime:
         self.claim = claim
         self.recover = recover
         self.finalize_failure = finalize_failure
-        self.sleep = sleep
         self.clock = clock
         self.worker_id = worker_id or str(uuid.uuid4())
         self.shutdown_event = threading.Event()
+        # Use an interruptible wait by default; preserve injected test sleepers.
+        self.sleep = sleep or self.shutdown_event.wait
         self._active_lock = threading.RLock()
         self._active: set[threading.Thread] = set()
         self._shutdown_deadline: float | None = None

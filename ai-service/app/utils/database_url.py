@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import load_dotenv, dotenv_values
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 
@@ -26,9 +26,21 @@ def load_database_url(env_path: Path | None = None) -> str:
         os.environ.pop("DATABASE_URL", None)
 
     path = Path(env_path) if env_path is not None else ROOT_ENV_PATH
+
+    # Tetap muat seluruh konfigurasi dari .env.
     load_dotenv(dotenv_path=path, override=False)
 
+    # dotenv_values hanya sebagai fallback DATABASE_URL.
+    parsed_values = dotenv_values(path)
+
     value = os.environ.get("DATABASE_URL")
+
+    if not value or not value.strip():
+        value = parsed_values.get("DATABASE_URL")
+
+    if value and value.strip():
+        os.environ["DATABASE_URL"] = value
+
     if not value or not value.strip():
         raise RuntimeError(
             f"DATABASE_URL belum dikonfigurasi. Periksa process environment atau file: {path}"
