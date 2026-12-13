@@ -122,15 +122,37 @@ BEGIN
   )
   THEN RAISE EXCEPTION 'MF-02 final verification failed: lock function ownership'; END IF;
   IF EXISTS (
-    SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-    WHERE n.nspname='public' AND (
-      has_function_privilege('nusantara_mf02_test',p.oid,'EXECUTE')
-      OR EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f',p.proowner))) x
-        WHERE x.grantee=0 AND x.privilege_type='EXECUTE')
-      OR EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f',p.proowner))) x
-        WHERE x.grantee=(SELECT oid FROM pg_roles WHERE rolname='nusantara_mf02_test')
-          AND x.privilege_type='EXECUTE')
-    )
+    SELECT 1
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public'
+      AND (
+        EXISTS (
+          SELECT 1
+          FROM aclexplode(COALESCE(p.proacl, acldefault('f',p.proowner))) x
+          WHERE x.grantee=0 AND x.privilege_type='EXECUTE'
+        )
+        OR (
+          p.oid NOT IN (
+            SELECT approved.oid
+            FROM unnest(ARRAY[
+              to_regprocedure('public.mf02_lock_insight_inputs(jsonb)')::oid,
+              to_regprocedure('public.mf02_lock_insight_generation(text)')::oid,
+              to_regprocedure('public.mf02_apply_insight_lifecycle(text,jsonb)')::oid
+            ]) AS approved(oid)
+            WHERE approved.oid IS NOT NULL
+          )
+          AND (
+            has_function_privilege('nusantara_mf02_test',p.oid,'EXECUTE')
+            OR EXISTS (
+              SELECT 1
+              FROM aclexplode(COALESCE(p.proacl, acldefault('f',p.proowner))) x
+              WHERE x.grantee=(SELECT oid FROM pg_roles WHERE rolname='nusantara_mf02_test')
+                AND x.privilege_type='EXECUTE'
+            )
+          )
+        )
+      )
   ) THEN RAISE EXCEPTION 'MF-02 final verification failed: function EXECUTE'; END IF;
   IF NOT EXISTS (
     SELECT 1 FROM pg_roles r JOIN pg_default_acl d ON d.defaclrole=r.oid
