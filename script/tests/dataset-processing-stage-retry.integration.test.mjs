@@ -6,7 +6,7 @@ import test, { after, before } from "node:test";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
-import { PrismaClient } from "@prisma/client";
+
 
 import { getAuthorizedWorkerIntegrationTarget } from "./dataset-processing-stage-worker-fixture-manifest.mjs";
 import { verifyWorkerClientPreflights } from "../../lib/mf02-worker-database-preflight.mjs";
@@ -426,6 +426,7 @@ before(async () => {
     throw safeTargetError("MF02_RETRY_URL_IDENTITY_MISMATCH");
   }
 
+  const { PrismaClient } = await import("@prisma/client");
   clients = [new PrismaClient({ datasources: { db: { url: databaseUrl } } }),
     new PrismaClient({ datasources: { db: { url: databaseUrl } } }),
     new PrismaClient({ datasources: { db: { url: databaseUrl } } })];

@@ -6,11 +6,11 @@ import { requestInternalService } from "@/lib/internal-api-client.mjs";
 
 const AI_SERVICE_URL = process.env.AI_SERVICE_URL;
 
-export async function POST(request: NextRequest, context: { params: Promise<{ productId: string }> }) {
+export async function POST(request: NextRequest, context: { params: Promise<{ productid: string }> }) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const { productId } = await context.params;
+  const { productid: productId } = await context.params;
   const frequency = request.nextUrl.searchParams.get("frequency") ?? "D";
   if (frequency !== "D" && frequency !== "W") {
     return NextResponse.json({ error: "frequency harus D atau W" }, { status: 400 });
