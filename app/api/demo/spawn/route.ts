@@ -4,6 +4,7 @@ import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { Product } from "@prisma/client";
 import { requestInternalService } from "@/lib/internal-api-client.mjs";
+import { lockKeywordSummaryProducts } from "@/lib/keyword-summary-lock.mjs";
 import {
   assertDemoCapacity,
   DemoCapacityError,
@@ -61,6 +62,7 @@ export async function POST() {
       reviewProductId = reviewProduct.id;
       salesProduct = sales;
 
+      await lockKeywordSummaryProducts(tx, [reviewProduct.id]);
       await tx.review.createMany({
         data: REVIEW_FIXTURE.map(([reviewText, rating, sentiment, date]) => ({
           productId: reviewProduct.id,
@@ -120,7 +122,7 @@ export async function POST() {
       ));
       if (reviewProductId) {
         requests.push(sendInternalPost(
-          `/update-keyword-summary/${encodeURIComponent(reviewProductId)}`,
+          `/rebuild-keywords/${encodeURIComponent(reviewProductId)}`,
           {},
         ));
       }

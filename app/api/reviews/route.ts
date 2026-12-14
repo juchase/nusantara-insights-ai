@@ -9,6 +9,10 @@ import {
   validateSentimentText,
 } from "@/lib/internal-sentiment-client.mjs";
 
+import {
+  createReviewAndEnqueueKeywordSummaryStage,
+} from "@/lib/keyword-summary-stage.mjs";
+
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session || !session.user) {
@@ -97,13 +101,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Analisis sentimen tidak tersedia." }, { status });
     }
 
-    // 💾 simpan ke DB PostgreSQL lewat Prisma
-    const review = await prisma.review.create({
-      data: {
+    const result = await createReviewAndEnqueueKeywordSummaryStage(prisma, {
+      ownerUserId: session.user.id,
+      productId,
+      reviewData: {
         reviewText: normalizedReviewText,
         rating: Number(rating),
-        productId,
-        // ✅ PERBAIKAN: Hapus properti 'id: userPayload.userId' agar ID Review digenerate otomatis berupa UUID baru
         sentiment: sentimentResult.sentiment,
         aspect: typeof aspect === "string" && aspect ? aspect : "lainnya",
         reviewDate: reviewDate ? new Date(reviewDate as string | number) : new Date(),
@@ -111,7 +114,7 @@ export async function POST(request: NextRequest) {
     });
 
     return NextResponse.json({
-      data: review,
+      data: result.review,
     });
   } catch (error: unknown) {
     return NextResponse.json(

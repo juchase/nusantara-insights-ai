@@ -15,6 +15,10 @@ export async function GET(
   if (requestedFreq && requestedFreq !== "D" && requestedFreq !== "W") {
     return NextResponse.json({ error: "freq harus D atau W" }, { status: 400 });
   }
+  const freq: "D" | "W" | undefined =
+    requestedFreq === "D" || requestedFreq === "W"
+      ? requestedFreq
+      : undefined;
 
   const product = await prisma.product.findFirst({
     where: { id: productId, userId: session.user.id, dataset: { type: "SALES" } },
@@ -25,7 +29,7 @@ export async function GET(
   const [sales, predictions] = await Promise.all([
     prisma.sales.findMany({ where: { productId }, orderBy: { date: "asc" }, select: { date: true, quantity: true } }),
     prisma.prediction.findMany({
-      where: { productId, ...(requestedFreq ? { freq: requestedFreq } : {}) },
+      where: { productId, ...(freq ? { freq } : {}) },
       orderBy: { predictionDate: "asc" },
     }),
   ]);

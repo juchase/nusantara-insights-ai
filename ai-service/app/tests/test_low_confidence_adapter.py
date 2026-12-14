@@ -13,6 +13,7 @@ if str(AI_SERVICE_ROOT) not in sys.path:
 # Import the CLI adapter with inert DB/keyword modules; no application config or DB is loaded.
 db_module = types.ModuleType("app.utils.db")
 db_module.SessionLocal = lambda: None
+db_module.get_db = lambda: None
 sys.modules.setdefault("app.utils.db", db_module)
 keyword_module = types.ModuleType("app.services.keyword_service")
 keyword_module.NEGATIVE_STANDALONE = set()
@@ -27,7 +28,11 @@ from app.services.product_mapping_service import ProductMappingResolution
 class FakeSession:
     def __init__(self):
         self.rollback_count = 0
+        self.commit_count = 0
         self.closed = False
+
+    def commit(self):
+        self.commit_count += 1
 
     def rollback(self):
         self.rollback_count += 1

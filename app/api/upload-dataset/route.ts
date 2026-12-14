@@ -15,6 +15,8 @@ import {
   sentimentForReviewPersistence,
 } from "@/lib/internal-sentiment-client.mjs";
 import { requestInternalService } from "@/lib/internal-api-client.mjs";
+import { lockKeywordSummaryProducts } from "@/lib/keyword-summary-lock.mjs";
+import { enqueueKeywordSummaryStages, processNextKeywordSummaryStage } from "@/lib/keyword-summary-stage.mjs";
 import { summarizeUploadAiPipeline } from "@/lib/upload-ai-pipeline.mjs";
 import {
   buildSentimentAnalysisPersistence,
@@ -743,6 +745,9 @@ export async function POST(req: NextRequest) {
           },
           async (tx: Prisma.TransactionClient) => {
             const batchProductCache = new Map<string, string>();
+            const resolvedProductIds: string[] = [];
+
+            // Resolve/create every Product before writing any Review in this batch.
             for (let index = 0; index < prepared.length; index++) {
               const item = prepared[index];
               const productKey =
@@ -775,10 +780,27 @@ export async function POST(req: NextRequest) {
                 resolvedProductId = createdProduct.id;
               }
               batchProductCache.set(productKey, resolvedProductId);
+              if (!resolvedProductIds.includes(resolvedProductId))
+                resolvedProductIds.push(resolvedProductId);
               productCache.set(productKey, {
                 id: resolvedProductId,
                 name: item.productName,
               });
+            }
+
+            if (datasetType === "REVIEW")
+              await lockKeywordSummaryProducts(tx, resolvedProductIds);
+
+            // All review writers acquire the shared Product lock before INSERT.
+            for (let index = 0; index < prepared.length; index++) {
+              const item = prepared[index];
+              const productKey =
+                item.externalProductKey === null
+                  ? `record:${planned.records[index].sourceRecordNumber}`
+                  : `external:${item.externalProductKey}`;
+              const resolvedProductId = batchProductCache.get(productKey);
+              if (!resolvedProductId)
+                throw new Error("UPLOAD_PRODUCT_RESOLUTION_FAILED");
 
               if (datasetType === "SALES") {
                 const normalized = normalize(item.row);
@@ -930,6 +952,7 @@ export async function POST(req: NextRequest) {
         }
       | undefined;
     let finalizedByThisRequest = false;
+    let keywordStages: Array<{ id: string; subjectProductId: string | null }> = [];
     await prisma.$transaction(async (tx) => {
       const lockedRun = await tx.$queryRaw<Array<{ id: string }>>`
         SELECT "id" FROM "DatasetUploadRun" WHERE "id" = ${uploadRun.id} AND "ownerUserId" = ${user.id} FOR UPDATE
@@ -974,6 +997,19 @@ export async function POST(req: NextRequest) {
         where: { id_ownerUserId: { id: latest.id, ownerUserId: user.id } },
         data: { status: "COMPLETED", completedAt: new Date() },
       });
+      if (datasetType === "REVIEW") {
+        const resolvedProducts = await tx.product.findMany({
+          where: { datasetId: dataset.id, userId: user.id },
+          select: { id: true },
+          orderBy: { id: "asc" },
+        });
+        const resolvedProductIds = resolvedProducts.map(({ id }) => id);
+        keywordStages = await enqueueKeywordSummaryStages(tx, {
+          uploadRunId: latest.id,
+          ownerUserId: user.id,
+          productIds: resolvedProductIds,
+        });
+      }
       finalizedByThisRequest = true;
     });
     if (!finalizedDataset) throw new Error("UPLOAD_FINALIZATION_UNCONFIRMED");
@@ -1029,31 +1065,75 @@ export async function POST(req: NextRequest) {
       throw new Error("UPLOAD_FINAL_TOTALS_MISMATCH");
     }
 
-    // ── Keyword summaries only belong to REVIEW datasets. ──
+    // ── Opportunistic dispatch uses the same fenced stage worker as the persistent worker. ──
     const keywordResults: Array<{
       productId: string;
       status: "success" | "error";
       category?: string;
     }> = [];
-    if (claimedAnyBatch && finalizedByThisRequest && datasetType === "REVIEW")
-      for (const { id: productId } of productCache.values()) {
-        const request = await requestInternalService({
-          serviceUrl: AI_URL,
-          secret: INTERNAL_API_SECRET,
-          path: `/update-keyword-summary/${encodeURIComponent(productId)}`,
-          timeoutMs: 15000,
-        });
-        const category = !request.ok
-          ? request.category
-          : request.response.ok
-            ? undefined
-            : safeUpstreamCategory(request.response.status);
-        keywordResults.push({
-          productId,
-          status: category ? "error" : "success",
-          ...(category ? { category } : {}),
-        });
+    const requestKeywordSummary = async ({
+      stageId,
+      retryCycle,
+      attemptNumber,
+      workerToken,
+      inputFingerprint,
+      productId,
+      signal,
+    }: {
+      stageId: string;
+      retryCycle: number;
+      attemptNumber: number;
+      workerToken: string;
+      inputFingerprint: string;
+      productId: string;
+      signal: AbortSignal;
+    }) =>
+      requestInternalService({
+        serviceUrl: AI_URL,
+        secret: INTERNAL_API_SECRET,
+        path: `/update-keyword-summary/${encodeURIComponent(productId)}`,
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          input_fingerprint: inputFingerprint,
+          stage_id: stageId,
+          retry_cycle: retryCycle,
+          attempt_number: attemptNumber,
+          worker_token: workerToken,
+        }),
+        timeoutMs: 120000,
+        signal,
+      });
+
+    if (claimedAnyBatch && finalizedByThisRequest && datasetType === "REVIEW") {
+      for (const stage of keywordStages) {
+        const productId = stage.subjectProductId;
+        if (!productId) continue;
+        try {
+          const result = await processNextKeywordSummaryStage({
+            prisma,
+            stageId: stage.id,
+            requestKeywordSummary,
+          });
+          keywordResults.push({
+            productId,
+            status: result.status === "success" ? "success" : "error",
+            ...(result.status === "failed"
+              ? { category: result.errorCategory }
+              : result.status !== "success"
+                ? { category: result.status }
+                : {}),
+          });
+        } catch {
+          // The durable stage remains available to the persistent worker.
+          keywordResults.push({
+            productId,
+            status: "error",
+            category: "stage_dispatch_failed",
+          });
+        }
       }
+    }
 
     // ── TRIGGER FORECASTING V2 + INSIGHT ───────────────────────────────────
     // Satu pipeline resmi: V2 Daily -> V2 Weekly -> Insight dari hasil V2 Daily.

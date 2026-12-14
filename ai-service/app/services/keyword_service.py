@@ -1,7 +1,10 @@
 import re
 import spacy
 import os
+import hashlib
+import json
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from app.utils.db import SessionLocal
 from Sastrawi.StopWordRemover.StopWordRemoverFactory import StopWordRemoverFactory
 
@@ -125,9 +128,94 @@ def is_complaint_word(lemma: str, prev_lemma: str | None) -> bool:
     return False
 
 
-def update_keyword_summary(product_id: str):
+class KeywordProcessingError(Exception):
+    def __init__(self, code: str, status_code: int, permanent: bool):
+        super().__init__(code)
+        self.code = code
+        self.status_code = status_code
+        self.permanent = permanent
+
+
+def keyword_input_fingerprint(product_name, reviews) -> str:
+    canonical = {
+        "productName": product_name or "",
+        "reviews": sorted(({
+            "id": review["id"],
+            "reviewText": review["reviewText"],
+            "sentiment": review["sentiment"],
+        } for review in reviews), key=lambda item: item["id"]),
+    }
+    encoded = json.dumps(canonical, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _lock_active_stage_claim(db, product_id: str, expected_fingerprint: str, stage_claim: dict) -> None:
+    stage = db.execute(text('''
+        SELECT s.id
+        FROM "DatasetProcessingStage" s
+        JOIN "Product" p
+          ON p.id = s."subjectProductId"
+         AND p."datasetId" = s."subjectDatasetId"
+         AND p."userId" = s."ownerUserId"
+        JOIN "Dataset" d
+          ON d.id = p."datasetId"
+         AND d."ownerUserId" = p."userId"
+        JOIN "DatasetUploadRun" ur
+          ON ur.id = s."uploadRunId"
+         AND ur."datasetId" = s."triggerDatasetId"
+         AND ur."ownerUserId" = s."ownerUserId"
+        WHERE s.id = :stage_id
+          AND s."stageType" = 'KEYWORD_SUMMARY'
+          AND s."subjectProductId" = :product_id
+          AND s."inputFingerprint" = :input_fingerprint
+          AND s."retryCycle" = :retry_cycle
+          AND s."attemptCount" = :attempt_number
+          AND s."workerToken" = :worker_token
+          AND s.status = 'PROCESSING'
+          AND s."leaseExpiresAt" > clock_timestamp()
+          AND s."triggerDatasetId" = s."subjectDatasetId"
+          AND d.type = 'REVIEW'
+          AND ur."datasetType" = 'REVIEW'
+          AND ur.status = 'COMPLETED'
+        FOR UPDATE OF s
+    '''), {
+        "stage_id": stage_claim["stage_id"],
+        "product_id": product_id,
+        "input_fingerprint": expected_fingerprint,
+        "retry_cycle": stage_claim["retry_cycle"],
+        "attempt_number": stage_claim["attempt_number"],
+        "worker_token": stage_claim["worker_token"],
+    }).fetchone()
+    if not stage:
+        raise KeywordProcessingError("stale_claim", 409, True)
+
+    attempt = db.execute(text('''
+        SELECT a.id
+        FROM "DatasetProcessingStageAttempt" a
+        WHERE a."stageId" = :stage_id
+          AND a."retryCycle" = :retry_cycle
+          AND a."attemptNumber" = :attempt_number
+          AND a."workerToken" = :worker_token
+          AND a.status = 'RUNNING'
+        FOR UPDATE OF a
+    '''), {
+        "stage_id": stage_claim["stage_id"],
+        "retry_cycle": stage_claim["retry_cycle"],
+        "attempt_number": stage_claim["attempt_number"],
+        "worker_token": stage_claim["worker_token"],
+    }).fetchone()
+    if not attempt:
+        raise KeywordProcessingError("stale_claim", 409, True)
+
+
+def update_keyword_summary(
+    product_id: str,
+    expected_fingerprint: str | None = None,
+    stage_claim: dict | None = None,
+):
     db = SessionLocal()
     try:
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:product_id, 9102))"), {"product_id": product_id})
         product_row = db.execute(
             text('''
                 SELECT p.name, d.type FROM "Product" p
@@ -136,8 +224,10 @@ def update_keyword_summary(product_id: str):
             '''),
             {"pid": product_id},
         ).fetchone()
-        if not product_row or product_row[1] != "REVIEW":
-            raise ValueError("Keyword summaries require a REVIEW dataset Product")
+        if not product_row:
+            raise KeywordProcessingError("product_not_found", 404, True)
+        if product_row[1] != "REVIEW":
+            raise KeywordProcessingError("review_product_required", 422, True)
         current_product_tokens = set()
         if product_row and product_row[0]:
             current_product_tokens = set(
@@ -147,17 +237,26 @@ def update_keyword_summary(product_id: str):
         dynamic_stopwords = STOPWORDS | current_product_tokens
 
         rows = db.execute(text("""
-            SELECT "reviewText" FROM "Review"
+            SELECT id, "reviewText", sentiment FROM "Review"
             WHERE "productId" = :product_id AND "sentiment" IN ('negative', 'neutral')
+            ORDER BY id
         """), {"product_id": product_id}).fetchall()
+
+        fingerprint_reviews = [{"id": row[0], "reviewText": row[1], "sentiment": row[2]} for row in rows]
+        actual_fingerprint = keyword_input_fingerprint(product_row[0], fingerprint_reviews)
+        if expected_fingerprint and actual_fingerprint != expected_fingerprint:
+            raise KeywordProcessingError("input_fingerprint_mismatch", 409, True)
 
         word_count: dict[str, int] = {}
 
         for row in rows:
-            if not row or not row[0]:
+            if not row or not row[1]:
                 continue
 
-            doc = nlp(row[0].lower())
+            try:
+                doc = nlp(row[1].lower())
+            except Exception as error:
+                raise KeywordProcessingError("keyword_dependency_unavailable", 503, False) from error
             tokens = list(doc)
 
             for i, token in enumerate(tokens):
@@ -178,6 +277,15 @@ def update_keyword_summary(product_id: str):
                     word_count[normalized] = word_count.get(normalized, 0) + 1
 
         top_words = sorted(word_count.items(), key=lambda x: -x[1])[:5]
+
+        # Keep the Product advisory lock/input transaction, then fence the
+        # durable stage and its active attempt immediately before persistence.
+        # Retry/Core lock order is Stage -> Attempt; no path acquires Product
+        # advisory lock while holding those row locks.
+        if stage_claim is not None:
+            if not expected_fingerprint:
+                raise KeywordProcessingError("invalid_input_fingerprint", 422, True)
+            _lock_active_stage_claim(db, product_id, expected_fingerprint, stage_claim)
 
         db.execute(
             text('DELETE FROM "KeywordSummary" WHERE "productId" = :product_id'),
@@ -200,10 +308,15 @@ def update_keyword_summary(product_id: str):
         print(f"🎯 Keluhan valid untuk {product_id}: {[w for w, _ in top_words]}")
         return True
 
-    except Exception as e:
+    except KeywordProcessingError:
         db.rollback()
-        print(f"🔥 Error: {e}")
-        return False
+        raise
+    except SQLAlchemyError as error:
+        db.rollback()
+        raise KeywordProcessingError("database_unavailable", 503, False) from error
+    except Exception as error:
+        db.rollback()
+        raise KeywordProcessingError("keyword_processing_failed", 503, False) from error
     finally:
         db.close()
 

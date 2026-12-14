@@ -256,7 +256,9 @@ def test_two_connections_same_generation_key_reuse_one_active_row(mf05_test_engi
             pids[name] = session.execute(text("SELECT pg_backend_pid()")).scalar_one()
             if name == "second":
                 second_connected.set()
-            results.append(_persist(repo, session, ids, snapshot, validate=validator))
+            result = _persist(repo, session, ids, snapshot, validate=validator)
+            session.commit()
+            results.append(result)
         except Exception as exc:
             errors.append(exc)
             session.rollback()
@@ -318,7 +320,9 @@ def test_two_different_keys_same_context_serialize_and_replace(mf05_test_engine,
             pids["second" if is_second else "first"] = pid
             if is_second:
                 second_connected.set()
-            results.append(_persist(repo, session, ids, snapshot, validate=validator))
+            result = _persist(repo, session, ids, snapshot, validate=validator)
+            session.commit()
+            results.append(result)
         except Exception as exc:
             errors.append(exc)
             session.rollback()
@@ -361,11 +365,13 @@ def test_insert_failure_after_deactivation_rolls_back_old_active_row(mf05_test_e
     with mf05_test_engine.connect() as connection:
         session = Session(bind=connection, autoflush=False)
         first = _persist(repo, session, ids, first_snapshot)
+        session.commit()
         session.close()
     with mf05_test_engine.connect() as connection:
         session = Session(bind=connection, autoflush=False)
         with pytest.raises(IntegrityError):
             _persist(repo, session, ids, second_snapshot, insight_id=first.insight_id)
+        session.rollback()
         session.close()
     rows = _active_rows(mf05_test_engine, ids["sales_product"])
     active = [row for row in rows if row[2] and not row[3]]
@@ -493,6 +499,7 @@ def test_partial_active_context_index_rejects_direct_duplicate(mf05_test_engine,
     with mf05_test_engine.connect() as connection:
         session = Session(bind=connection, autoflush=False)
         _persist(repo, session, ids, first_snapshot)
+        session.commit()
         session.close()
     with mf05_test_engine.connect() as connection:
         session = Session(bind=connection, autoflush=False)
@@ -514,6 +521,7 @@ def test_mapped_partial_active_context_index_rejects_direct_duplicate(mf05_test_
     with mf05_test_engine.connect() as connection:
         session = Session(bind=connection, autoflush=False)
         _persist(repo, session, ids, first_snapshot)
+        session.commit()
         session.close()
     with mf05_test_engine.connect() as connection:
         session = Session(bind=connection, autoflush=False)

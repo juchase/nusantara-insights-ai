@@ -46,3 +46,4 @@ ai-service/venv/
 ai-service/venv311/
 ai-service/__pycache__/
 *.pyc
+.venv

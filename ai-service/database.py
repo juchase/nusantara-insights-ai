@@ -1,28 +1,8 @@
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from dotenv import load_dotenv
-import os
+"""Backward-compatible exports for legacy database imports.
 
-load_dotenv()
+The API and legacy modules share the normalized application engine.
+"""
 
-DATABASE_URL = os.getenv("DATABASE_URL")
+from app.utils.db import DATABASE_URL, SessionLocal, engine, get_db
 
-engine = create_engine(DATABASE_URL)
-
-SessionLocal = sessionmaker(
-    autocommit=False,
-    autoflush=False,
-    bind=engine
-)
-
-def get_db():
-
-    db = SessionLocal()
-
-    try:
-
-        yield db
-
-    finally:
-
-        db.close()
+__all__ = ["DATABASE_URL", "SessionLocal", "engine", "get_db"]

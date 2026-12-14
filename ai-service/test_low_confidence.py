@@ -139,6 +139,7 @@ def rebuild_low_confidence_products(
                     product_mapping_id=selected_mapping_id,
                     owner_user_id=user_id,
                 )
+                db.commit()
                 succeeded.append(result)
                 print(
                     f"Insight {result.insight_id} tersimpan "

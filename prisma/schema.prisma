@@ -46,6 +46,33 @@ enum ProductMappingStatus {
   REVOKED
 }
 
+enum ProductMasterStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum ProductMasterMappingStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+  REVOKED
+}
+
+enum ProductMasterMappingMethod {
+  MANUAL
+  VERIFIED_KEY
+  SUGGESTED
+  BACKFILL_SINGLETON
+}
+
+enum ProductMasterMappingEventType {
+  CREATED
+  CONFIRMED
+  REJECTED
+  REVOKED
+  BACKFILL_SINGLETON
+}
+
 enum InsightScope {
   REVIEW_ONLY
   SALES_ONLY
@@ -126,7 +153,13 @@ model User {
   processingStages DatasetProcessingStage[]   @relation("StageOwner")
   notificationOutbox NotificationOutbox[] @relation("NotificationOutboxOwner")
   manualStageRetryAttempts DatasetProcessingStageAttempt[] @relation("StageAttemptRequester")
+  manualStageRetryRequests DatasetProcessingStageRetryRequest[] @relation("StageRetryRequestRequester")
   manualOutboxRetryAttempts NotificationOutboxAttempt[] @relation("OutboxAttemptRequester")
+  productMasters ProductMaster[] @relation("ProductMasterOwner")
+  productMasterMappings ProductMasterMapping[] @relation("ProductMasterMappingOwner")
+  productMasterMappingEvents ProductMasterMappingEvent[] @relation("ProductMasterMappingEventActor")
+  confirmedProductMasterMappings ProductMasterMapping[] @relation("ProductMasterMappingConfirmer")
+  revokedProductMasterMappings ProductMasterMapping[] @relation("ProductMasterMappingRevoker")
   notification  Notification[]
   accounts      Account[]
   sessions      Session[]
@@ -192,6 +225,8 @@ model Product {
   salesInsightSnapshots Insight[] @relation("InsightSalesProductSnapshot")
   legacySourceMigrations LegacyProductMigration[] @relation("LegacySourceProduct")
   legacyTargetMigrations LegacyProductMigration[] @relation("LegacyTargetProduct")
+
+  productMasterMappings ProductMasterMapping[] @relation("ProductMasterMappingLocalProduct")
 
   @@unique([id, userId], map: "Product_id_user_key")
   @@unique([id, datasetId, userId], map: "Product_id_dataset_user_key")
@@ -318,6 +353,7 @@ model DatasetProcessingStage {
   subjectReview  Review?          @relation("StageSubjectReview", fields: [subjectReviewId, subjectProductId], references: [id, productId], onDelete: Restrict, map: "Stage_subject_review_product_fkey")
   productMapping ProductMapping?  @relation("StageProductMapping", fields: [productMappingId, subjectProductId, subjectDatasetId, ownerUserId], references: [id, salesProductId, salesDatasetId, ownerUserId], onDelete: Restrict, map: "Stage_product_mapping_sales_context_fkey")
   attempts       DatasetProcessingStageAttempt[]
+  retryRequests  DatasetProcessingStageRetryRequest[]
 
   @@index([ownerUserId, status, createdAt], map: "DatasetProcessingStage_owner_status_created_idx")
   @@index([status, leaseExpiresAt], map: "DatasetProcessingStage_status_lease_idx")
@@ -342,12 +378,34 @@ model DatasetProcessingStageAttempt {
   startedAt           DateTime               @default(now())
   finishedAt          DateTime?
   errorCategory       String?                @db.VarChar(100)
+  actualModelUsed     String?                @db.VarChar(100)
+  fallbackOccurred   Boolean?
+  fallbackReasonCode String?                @db.VarChar(100)
+  actualEffectiveParameters Json?
 
   stage           DatasetProcessingStage @relation(fields: [stageId], references: [id], onDelete: Restrict, map: "StageAttempt_stage_fkey")
   requestedByUser User?                   @relation("StageAttemptRequester", fields: [requestedByUserRef], references: [id], onDelete: SetNull, map: "StageAttempt_requester_fkey")
 
   @@unique([stageId, retryCycle, attemptNumber], map: "DatasetProcessingStageAttempt_cycle_number_key")
+  @@unique([id, stageId], map: "DatasetProcessingStageAttempt_id_stage_key")
   @@index([stageId, retryCycle, startedAt], map: "DatasetProcessingStageAttempt_cycle_started_idx")
+}
+
+model DatasetProcessingStageRetryRequest {
+  id                 String   @id @default(uuid())
+  stageId            String
+  retryCycle         Int
+  idempotencyKey     String
+  requestedByUserId  String
+  requestedByUserRef String?
+  requestedAt        DateTime @default(now())
+
+  stage           DatasetProcessingStage @relation(fields: [stageId], references: [id], onDelete: Restrict, map: "StageRetryRequest_stage_fkey")
+  requestedByUser User?                   @relation("StageRetryRequestRequester", fields: [requestedByUserRef], references: [id], onDelete: SetNull, map: "StageRetryRequest_requester_fkey")
+
+  @@unique([stageId, retryCycle], map: "DatasetProcessingStageRetryRequest_stage_cycle_key")
+  @@unique([stageId, idempotencyKey], map: "DatasetProcessingStageRetryRequest_stage_key_key")
+  @@index([requestedByUserId, requestedAt], map: "DatasetProcessingStageRetryRequest_requester_time_idx")
 }
 
 model ProductMapping {
@@ -468,7 +526,6 @@ model Prediction {
   @@unique([productId, freq, predictionDate], map: "Prediction_product_freq_date_key")
 }
 
-
 model ForecastModelSelection {
   id                String   @id @default(uuid())
   productId         String
@@ -576,15 +633,17 @@ model KeywordSummary {
 }
 
 model Notification {
-  id          String   @id @default(uuid())
-  userId      String
-  user        User     @relation(fields: [userId], references: [id])
-  title       String
-  message     String
-  type        String   // 'info', 'success', 'warning', 'error'
-  read        Boolean  @default(false)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id             String   @id @default(uuid())
+  userId         String
+  user           User     @relation(fields: [userId], references: [id])
+  sourceOutboxId String?  @unique(map: "Notification_sourceOutboxId_key")
+  sourceOutbox   NotificationOutbox? @relation("NotificationOutboxMaterialization", fields: [sourceOutboxId], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "Notification_sourceOutbox_fkey")
+  title          String
+  message        String
+  type           String   // 'info', 'success', 'warning', 'error'
+  read           Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 }
 
 model NotificationOutbox {
@@ -612,6 +671,7 @@ model NotificationOutbox {
   insight  Insight                      @relation("OutboxInsight", fields: [insightId, ownerUserId], references: [id, ownerUserId], onDelete: Restrict, onUpdate: Cascade, map: "NotificationOutbox_insight_owner_fkey")
   owner    User                         @relation("NotificationOutboxOwner", fields: [ownerUserId], references: [id], onDelete: Cascade, map: "NotificationOutbox_owner_fkey")
   attempts NotificationOutboxAttempt[]
+  notifications Notification[] @relation("NotificationOutboxMaterialization")
 
   @@unique([insightId, eventType], map: "NotificationOutbox_insight_event_key")
   @@index([status, nextAttemptAt, createdAt], map: "NotificationOutbox_status_next_attempt_created_idx")
@@ -639,4 +699,74 @@ model NotificationOutboxAttempt {
 
   @@unique([outboxId, retryCycle, attemptNumber], map: "NotificationOutboxAttempt_cycle_number_key")
   @@index([outboxId, retryCycle, startedAt], map: "NotificationOutboxAttempt_cycle_started_idx")
+}
+
+
+model ProductMaster {
+  id            String              @id @default(uuid())
+  ownerUserId   String
+  canonicalName String
+  description   String?             @db.Text
+  status        ProductMasterStatus @default(ACTIVE)
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+
+  owner    User                   @relation("ProductMasterOwner", fields: [ownerUserId], references: [id], onDelete: Restrict, map: "ProductMaster_owner_fkey")
+  mappings ProductMasterMapping[] @relation("ProductMasterMappingMaster")
+
+  @@unique([id, ownerUserId], map: "ProductMaster_id_owner_key")
+  @@index([ownerUserId, status, createdAt], map: "ProductMaster_owner_status_created_idx")
+}
+
+model ProductMasterMapping {
+  id                String                      @id @default(uuid())
+  ownerUserId       String
+  localProductId    String
+  productMasterId   String
+  status            ProductMasterMappingStatus @default(PENDING)
+  mappingMethod     ProductMasterMappingMethod
+  evidenceType      String?
+  evidenceNamespace String?
+  normalizedKey     String?
+  confirmedByUserId String?
+  confirmedAt       DateTime?
+  revokedByUserId   String?
+  revokedAt         DateTime?
+  version           Int                         @default(1)
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
+
+  owner        User         @relation("ProductMasterMappingOwner", fields: [ownerUserId], references: [id], onDelete: Restrict, map: "ProductMasterMapping_owner_fkey")
+  localProduct Product     @relation("ProductMasterMappingLocalProduct", fields: [localProductId, ownerUserId], references: [id, userId], onDelete: Restrict, map: "ProductMasterMapping_local_product_owner_fkey")
+  productMaster ProductMaster @relation("ProductMasterMappingMaster", fields: [productMasterId, ownerUserId], references: [id, ownerUserId], onDelete: Restrict, map: "ProductMasterMapping_master_owner_fkey")
+  confirmedBy User?         @relation("ProductMasterMappingConfirmer", fields: [confirmedByUserId], references: [id], onDelete: SetNull, map: "ProductMasterMapping_confirmer_fkey")
+  revokedBy   User?         @relation("ProductMasterMappingRevoker", fields: [revokedByUserId], references: [id], onDelete: SetNull, map: "ProductMasterMapping_revoker_fkey")
+  events      ProductMasterMappingEvent[]
+
+  @@unique([id, ownerUserId], map: "ProductMasterMapping_id_owner_key")
+  @@index([ownerUserId, productMasterId, status, createdAt], map: "ProductMasterMapping_owner_master_status_idx")
+  @@index([localProductId, status, createdAt], map: "ProductMasterMapping_local_status_created_idx")
+}
+
+model ProductMasterMappingEvent {
+  id                    String                         @id @default(uuid())
+  mappingId             String
+  ownerUserId           String
+  actorUserId           String?
+  fromStatus            ProductMasterMappingStatus?
+  toStatus              ProductMasterMappingStatus
+  eventType             ProductMasterMappingEventType
+  reason                String?
+  mappingMethodSnapshot ProductMasterMappingMethod
+  evidenceType          String?
+  evidenceNamespace     String?
+  normalizedKey         String?
+  mappingVersion        Int
+  createdAt             DateTime                       @default(now())
+
+  mapping ProductMasterMapping @relation(fields: [mappingId, ownerUserId], references: [id, ownerUserId], onDelete: Restrict, map: "ProductMasterMappingEvent_mapping_owner_fkey")
+  actor   User?                 @relation("ProductMasterMappingEventActor", fields: [actorUserId], references: [id], onDelete: SetNull, map: "ProductMasterMappingEvent_actor_fkey")
+
+  @@unique([mappingId, mappingVersion], map: "ProductMasterMappingEvent_mapping_version_key")
+  @@index([ownerUserId, mappingId, createdAt], map: "ProductMasterMappingEvent_owner_mapping_created_idx")
 }
