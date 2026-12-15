@@ -122,7 +122,9 @@ jobs:
             diagnose_startup_failure
             exit "$cluster_status"
           fi
-          if sudo pg_conftool 18 "$cluster_name" set listen_addresses 127.0.0.1; then
+          postgresql_conf="/etc/postgresql/18/${cluster_name}/postgresql.conf"
+          if sudo sed -i -E '/^[[:space:]]*listen_addresses[[:space:]]*=/d' "$postgresql_conf" && \
+             printf "listen_addresses = '127.0.0.1'\n" | sudo tee -a "$postgresql_conf" >/dev/null; then
             :
           else
             config_status=$?
@@ -136,14 +138,14 @@ jobs:
             diagnose_startup_failure
             exit "$config_status"
           fi
-          listen_addresses=$(sudo pg_conftool --short 18 "$cluster_name" show listen_addresses)
-          port=$(sudo pg_conftool --short 18 "$cluster_name" show port)
+          listen_value=$(sudo awk -F= '/^[[:space:]]*listen_addresses[[:space:]]*=/{value=$2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
+          port_value=$(sudo awk -F= '/^[[:space:]]*port[[:space:]]*=/{value=$2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
 
-          echo "listen_addresses=$listen_addresses"
-          echo "port=$port"
+          echo "listen_addresses=$listen_value"
+          echo "port=$port_value"
 
-          [[ "$listen_addresses" == "127.0.0.1" ]]
-          [[ "$port" == "5433" ]]
+          [[ "$listen_value" == "'127.0.0.1'" ]]
+          [[ "$port_value" == "5433" ]]
 
           if sudo pg_ctlcluster 18 mf05_ci start; then
             :
@@ -340,7 +342,9 @@ jobs:
             diagnose_startup_failure
             exit "$cluster_status"
           fi
-          if sudo pg_conftool 18 "$cluster_name" set listen_addresses 127.0.0.1; then
+          postgresql_conf="/etc/postgresql/18/${cluster_name}/postgresql.conf"
+          if sudo sed -i -E '/^[[:space:]]*listen_addresses[[:space:]]*=/d' "$postgresql_conf" && \
+             printf "listen_addresses = '127.0.0.1'\n" | sudo tee -a "$postgresql_conf" >/dev/null; then
             :
           else
             config_status=$?
@@ -354,14 +358,14 @@ jobs:
             diagnose_startup_failure
             exit "$config_status"
           fi
-          listen_addresses=$(sudo pg_conftool --short 18 "$cluster_name" show listen_addresses)
-          port=$(sudo pg_conftool --short 18 "$cluster_name" show port)
+          listen_value=$(sudo awk -F= '/^[[:space:]]*listen_addresses[[:space:]]*=/{value=$2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
+          port_value=$(sudo awk -F= '/^[[:space:]]*port[[:space:]]*=/{value=$2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
 
-          echo "listen_addresses=$listen_addresses"
-          echo "port=$port"
+          echo "listen_addresses=$listen_value"
+          echo "port=$port_value"
 
-          [[ "$listen_addresses" == "127.0.0.1" ]]
-          [[ "$port" == "5433" ]]
+          [[ "$listen_value" == "'127.0.0.1'" ]]
+          [[ "$port_value" == "5433" ]]
 
           if sudo pg_ctlcluster 18 mf04_ci start; then
             :
