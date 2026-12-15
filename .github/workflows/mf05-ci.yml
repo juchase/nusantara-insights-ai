@@ -93,13 +93,13 @@ jobs:
         run: |
           set -euo pipefail
           diagnose_startup_failure() {
-            echo "::error::PostgreSQL 18 main failed to start on loopback port 5433; collecting sanitized service diagnostics."
+            echo "::error::PostgreSQL 18 mf05_ci failed to start on loopback port 5433; collecting sanitized service diagnostics."
             sudo pg_lsclusters || true
-            sudo systemctl status postgresql@18-main.service --no-pager || true
-            sudo journalctl -u postgresql@18-main.service -n 100 --no-pager || true
-            sudo pg_conftool 18 main show port || true
-            sudo pg_conftool 18 main show listen_addresses || true
-            log_file=/var/log/postgresql/postgresql-18-main.log
+            sudo systemctl status postgresql@18-mf05_ci.service --no-pager || true
+            sudo journalctl -u postgresql@18-mf05_ci.service -n 100 --no-pager || true
+            sudo pg_conftool 18 mf05_ci show port || true
+            sudo pg_conftool 18 mf05_ci show listen_addresses || true
+            log_file=/var/log/postgresql/postgresql-18-mf05_ci.log
             if [[ -r "$log_file" ]]; then
               echo "PostgreSQL startup log tail ($log_file):"
               sudo tail -n 100 "$log_file" || true
@@ -108,34 +108,34 @@ jobs:
             fi
           }
 
-          if sudo pg_lsclusters --no-header | grep -qE '^18[[:space:]]+main[[:space:]]'; then
-            echo "::error::Unexpected PostgreSQL 18 main cluster already exists; refusing to reuse runner state."
+          if sudo pg_lsclusters --no-header | grep -qE '^18[[:space:]]+mf05_ci[[:space:]]'; then
+            echo "::error::Unexpected PostgreSQL 18 mf05_ci cluster already exists; refusing to reuse runner state."
             diagnose_startup_failure
             exit 1
           fi
 
-          if sudo pg_createcluster 18 main --port=5433 --start-conf=manual; then
+          if sudo pg_createcluster 18 mf05_ci --port=5433 --start-conf=manual; then
             :
           else
             cluster_status=$?
             diagnose_startup_failure
             exit "$cluster_status"
           fi
-          if sudo pg_conftool 18 main set listen_addresses "'127.0.0.1'"; then
+          if sudo pg_conftool 18 mf05_ci set listen_addresses "'127.0.0.1'"; then
             :
           else
             config_status=$?
             diagnose_startup_failure
             exit "$config_status"
           fi
-          if sudo pg_conftool 18 main set port 5433; then
+          if sudo pg_conftool 18 mf05_ci set port 5433; then
             :
           else
             config_status=$?
             diagnose_startup_failure
             exit "$config_status"
           fi
-          if sudo pg_ctlcluster 18 main start; then
+          if sudo pg_ctlcluster 18 mf05_ci start; then
             :
           else
             startup_status=$?
@@ -301,13 +301,13 @@ jobs:
         run: |
           set -euo pipefail
           diagnose_startup_failure() {
-            echo "::error::PostgreSQL 18 main failed to start on loopback port 5433; collecting sanitized service diagnostics."
+            echo "::error::PostgreSQL 18 mf04_ci failed to start on loopback port 5433; collecting sanitized service diagnostics."
             sudo pg_lsclusters || true
-            sudo systemctl status postgresql@18-main.service --no-pager || true
-            sudo journalctl -u postgresql@18-main.service -n 100 --no-pager || true
-            sudo pg_conftool 18 main show port || true
-            sudo pg_conftool 18 main show listen_addresses || true
-            log_file=/var/log/postgresql/postgresql-18-main.log
+            sudo systemctl status postgresql@18-mf04_ci.service --no-pager || true
+            sudo journalctl -u postgresql@18-mf04_ci.service -n 100 --no-pager || true
+            sudo pg_conftool 18 mf04_ci show port || true
+            sudo pg_conftool 18 mf04_ci show listen_addresses || true
+            log_file=/var/log/postgresql/postgresql-18-mf04_ci.log
             if [[ -r "$log_file" ]]; then
               echo "PostgreSQL startup log tail ($log_file):"
               sudo tail -n 100 "$log_file" || true
@@ -316,34 +316,34 @@ jobs:
             fi
           }
 
-          if sudo pg_lsclusters --no-header | grep -qE '^18[[:space:]]+main[[:space:]]'; then
-            echo "::error::Unexpected PostgreSQL 18 main cluster already exists; refusing to reuse runner state."
+          if sudo pg_lsclusters --no-header | grep -qE '^18[[:space:]]+mf04_ci[[:space:]]'; then
+            echo "::error::Unexpected PostgreSQL 18 mf04_ci cluster already exists; refusing to reuse runner state."
             diagnose_startup_failure
             exit 1
           fi
 
-          if sudo pg_createcluster 18 main --port=5433 --start-conf=manual; then
+          if sudo pg_createcluster 18 mf04_ci --port=5433 --start-conf=manual; then
             :
           else
             cluster_status=$?
             diagnose_startup_failure
             exit "$cluster_status"
           fi
-          if sudo pg_conftool 18 main set listen_addresses "'127.0.0.1'"; then
+          if sudo pg_conftool 18 mf04_ci set listen_addresses "'127.0.0.1'"; then
             :
           else
             config_status=$?
             diagnose_startup_failure
             exit "$config_status"
           fi
-          if sudo pg_conftool 18 main set port 5433; then
+          if sudo pg_conftool 18 mf04_ci set port 5433; then
             :
           else
             config_status=$?
             diagnose_startup_failure
             exit "$config_status"
           fi
-          if sudo pg_ctlcluster 18 main start; then
+          if sudo pg_ctlcluster 18 mf04_ci start; then
             :
           else
             startup_status=$?
