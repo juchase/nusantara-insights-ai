@@ -85,7 +85,10 @@ def _apply_migration(engine, schema):
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
         connection.exec_driver_sql(f'SET search_path TO "{schema}", pg_catalog')
         try:
-            connection.exec_driver_sql(MIGRATION_SQL)
+            connection.exec_driver_sql(
+                MIGRATION_SQL,
+                execution_options={"no_parameters": True},
+            )
         except Exception:
             connection.rollback()
             raise
