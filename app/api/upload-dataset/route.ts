@@ -11,24 +11,29 @@ import { authOptions } from "../auth/[...nextauth]/route";
 import {
   analyzeSentimentInternally,
   createSentimentAnalysisSummary,
+  DEFAULT_SENTIMENT_TIMEOUT_MS,
   recordSentimentAnalysisOutcome,
+  resolveSentimentServiceUrl,
   sentimentForReviewPersistence,
+  SentimentInputError,
+  validateSentimentText,
 } from "@/lib/internal-sentiment-client.mjs";
 import { requestInternalService } from "@/lib/internal-api-client.mjs";
 import { lockKeywordSummaryProducts } from "@/lib/keyword-summary-lock.mjs";
 import { enqueueKeywordSummaryStages, processNextKeywordSummaryStage } from "@/lib/keyword-summary-stage.mjs";
+import { enqueueSalesDownstreamStages } from "@/lib/sales-downstream-stage.mjs";
 import { summarizeUploadAiPipeline } from "@/lib/upload-ai-pipeline.mjs";
 import {
   buildSentimentAnalysisPersistence,
   createReviewPersistenceCounts,
   formatReviewUploadNotification,
-  recordSentimentAnalysisAttempt,
 } from "@/lib/review-upload-persistence.mjs";
 import {
   isValidSalesQuantity,
   MAX_CSV_RECORDS,
   findDuplicateSalesRowIndexes,
   readExternalProductKey,
+  readProductName,
 } from "@/lib/sales-upload-validation.mjs";
 import {
   buildUploadFinalization,
@@ -37,10 +42,12 @@ import {
 import {
   buildUploadBatchPlan,
   classifyUploadRecovery,
+  summarizeCompletedBatchSentiments,
   summarizeUploadBatches,
   uploadBatchesNeedingClaim,
   uploadPlanMatches,
   uploadTotalsReconcile,
+  validateBatchSentimentSummary,
 } from "@/lib/upload-batch-ledger.mjs";
 import {
   claimUploadBatch,
@@ -51,7 +58,6 @@ import {
 import { runUploadTestHook } from "@/lib/upload-test-hook.mjs";
 import { isUploadedFile } from "@/lib/upload-file-validation.mjs";
 
-const AI_URL = process.env.AI_SERVICE_URL;
 const INTERNAL_API_SECRET = process.env.INTERNAL_API_SECRET;
 type CsvRow = Record<string, unknown>;
 type UploadBatchRecord = {
@@ -66,6 +72,7 @@ type UploadBatchRecord = {
   rejectedCount: number;
   reviewCreatedCount: number;
   reviewMatchedCount: number;
+  sentimentSummary?: unknown;
 };
 type UploadRunRecord = {
   id: string;
@@ -99,12 +106,6 @@ const SAFE_UPLOAD_ERROR_CODES = new Set([
   "UPLOAD_FINALIZATION_UNCONFIRMED",
   "UPLOAD_FINAL_TOTALS_MISMATCH",
 ]);
-
-function safeUpstreamCategory(status: number): string {
-  return status === 401 || status === 403
-    ? "authentication_rejected"
-    : "upstream_http_error";
-}
 
 function prismaErrorCode(error: unknown): string | undefined {
   if (
@@ -304,11 +305,19 @@ export async function POST(req: NextRequest) {
 
         const rating = Number(row.rating);
 
-        const isValidReview =
-          Boolean(review) &&
-          Number.isInteger(rating) &&
-          rating >= 1 &&
-          rating <= 5;
+        let isValidReview =
+          Number.isInteger(rating) && rating >= 1 && rating <= 5;
+        if (isValidReview) {
+          try {
+            validateSentimentText(review);
+          } catch (error: unknown) {
+            if (error instanceof SentimentInputError) {
+              isValidReview = false;
+            } else {
+              throw error;
+            }
+          }
+        }
 
         return isValidReview ? [record] : [];
       }
@@ -350,13 +359,7 @@ export async function POST(req: NextRequest) {
     const batchPlan = buildUploadBatchPlan(data, BATCH_SIZE);
     const preRejectedCount = parsedRows.length - data.length;
 
-    const sentimentAnalysisSummary = createSentimentAnalysisSummary();
-    const sentimentAnalysisAttempts = {
-      total: 0,
-      ...createSentimentAnalysisSummary(),
-    };
     const reviewPersistenceCounts = createReviewPersistenceCounts();
-    const requestReviewPersistenceCounts = createReviewPersistenceCounts();
 
     const salesProductIds = new Set<string>();
 
@@ -546,7 +549,15 @@ export async function POST(req: NextRequest) {
           { status: 409 },
         );
       }
-      if (recovery.status === "COMPLETED")
+      if (recovery.status === "COMPLETED") {
+        const completedSentiment =
+          summarizeCompletedBatchSentiments(uploadRun.batches);
+        const completedBatches = summarizeUploadBatches(uploadRun.batches);
+        const completedReviewCounts = {
+          created: completedBatches.reviewCreated,
+          matched: completedBatches.reviewMatched,
+          failed: 0,
+        };
         return NextResponse.json(
           {
             message: "Upload sebelumnya sudah tersimpan lengkap.",
@@ -560,9 +571,27 @@ export async function POST(req: NextRequest) {
             existing: true,
             recovery,
             statusUrl: `/api/datasets/${encodeURIComponent(dataset.id)}`,
+            sentimentAnalysis: {
+              analyzedByAi: completedSentiment.analyzedByAi,
+              fallbackNeutral: completedSentiment.fallbackNeutral,
+              fallbackByReason: { ...completedSentiment.fallbackByReason },
+            },
+            sentimentAnalysisAttempts: {
+              total: completedSentiment.attempted,
+              analyzedByAi: completedSentiment.analyzedByAi,
+              fallbackNeutral: completedSentiment.fallbackNeutral,
+              fallbackByReason: { ...completedSentiment.fallbackByReason },
+            },
+            sentimentAnalysisPersistence: {
+              ...buildSentimentAnalysisPersistence(
+                completedReviewCounts,
+                completedSentiment.attempted,
+              ),
+            },
           },
           { status: 200 },
         );
+      }
       if (recovery.status === "RUNNING" || recovery.status === "UNKNOWN")
         return NextResponse.json(
           {
@@ -631,7 +660,12 @@ export async function POST(req: NextRequest) {
         sentimentResult: Awaited<
           ReturnType<typeof analyzeSentimentInternally>
         > | null;
+        rejected: boolean;
       }> = [];
+      const batchSentimentSummary = {
+        attempted: 0,
+        ...createSentimentAnalysisSummary(),
+      };
 
       try {
         await runUploadTestHook("after-batch-claim", uploadId);
@@ -650,9 +684,7 @@ export async function POST(req: NextRequest) {
           const chunkPrepared = await Promise.all(
             chunk.map(async ({ row }) => {
               const normalized = normalize(row);
-              const productName =
-                String(normalized.product ?? "Produk tanpa nama").trim() ||
-                "Produk tanpa nama";
+              const productName = readProductName(normalized);
               const reviewText = String(
                 normalized.reviewtext ??
                   normalized.review ??
@@ -674,22 +706,45 @@ export async function POST(req: NextRequest) {
               let sentimentResult: Awaited<
                 ReturnType<typeof analyzeSentimentInternally>
               > | null = null;
+              let rejected = false;
               const aspect = reviewText ? extractAspect(reviewText) : null;
               if (datasetType === "REVIEW") {
                 if (!reviewText || rating === null)
                   throw new Error("UPLOAD_VALIDATED_REVIEW_INVALID");
-                recordSentimentAnalysisAttempt(sentimentAnalysisAttempts);
-                sentimentResult = await analyzeSentimentInternally({
-                  serviceUrl: AI_URL,
-                  secret: INTERNAL_API_SECRET,
-                  text: reviewText,
-                  timeoutMs: 3000,
-                });
-                recordSentimentAnalysisOutcome(
-                  sentimentAnalysisAttempts,
-                  sentimentResult,
-                );
-                sentiment = sentimentForReviewPersistence(sentimentResult);
+                try {
+                  validateSentimentText(reviewText);
+                } catch (error: unknown) {
+                  if (error instanceof SentimentInputError) {
+                    rejected = true;
+                  } else {
+                    throw error;
+                  }
+                }
+                if (!rejected) {
+                  batchSentimentSummary.attempted += 1;
+                  try {
+                    sentimentResult = await analyzeSentimentInternally({
+                      serviceUrl: resolveSentimentServiceUrl(),
+                      secret: INTERNAL_API_SECRET,
+                      text: reviewText,
+                      timeoutMs: DEFAULT_SENTIMENT_TIMEOUT_MS,
+                    });
+                  } catch (error: unknown) {
+                    if (error instanceof SentimentInputError) {
+                      batchSentimentSummary.attempted -= 1;
+                      rejected = true;
+                    } else {
+                      throw error;
+                    }
+                  }
+                  if (!rejected && sentimentResult) {
+                    recordSentimentAnalysisOutcome(
+                      batchSentimentSummary,
+                      sentimentResult,
+                    );
+                    sentiment = sentimentForReviewPersistence(sentimentResult);
+                  }
+                }
               } else {
                 const quantity = normalized.sales ?? normalized.quantity;
                 if (!isValidSalesQuantity(quantity))
@@ -708,12 +763,19 @@ export async function POST(req: NextRequest) {
                 aspect,
                 sentiment,
                 sentimentResult,
+                rejected,
               };
             }),
           );
           prepared.push(...chunkPrepared);
         }
 
+        const rejectedCount = prepared.filter((item) => item.rejected).length;
+        const acceptedCount = prepared.length - rejectedCount;
+        const persistedSentimentSummary =
+          datasetType === "REVIEW"
+            ? validateBatchSentimentSummary(batchSentimentSummary)
+            : null;
         let reviewCreatedCount = 0;
         let reviewMatchedCount = 0;
         await runUploadTestHook(
@@ -738,8 +800,8 @@ export async function POST(req: NextRequest) {
             batchNumber: planned.batchNumber,
             ownerUserId: user.id,
             workerToken,
-            acceptedCount: prepared.length,
-            rejectedCount: 0,
+            acceptedCount,
+            rejectedCount,
             reviewCreatedCount,
             reviewMatchedCount,
           },
@@ -750,6 +812,7 @@ export async function POST(req: NextRequest) {
             // Resolve/create every Product before writing any Review in this batch.
             for (let index = 0; index < prepared.length; index++) {
               const item = prepared[index];
+              if (item.rejected) continue;
               const productKey =
                 item.externalProductKey === null
                   ? `record:${planned.records[index].sourceRecordNumber}`
@@ -794,6 +857,7 @@ export async function POST(req: NextRequest) {
             // All review writers acquire the shared Product lock before INSERT.
             for (let index = 0; index < prepared.length; index++) {
               const item = prepared[index];
+              if (item.rejected) continue;
               const productKey =
                 item.externalProductKey === null
                   ? `record:${planned.records[index].sourceRecordNumber}`
@@ -834,23 +898,15 @@ export async function POST(req: NextRequest) {
               }
             }
             return {
-              acceptedCount: prepared.length,
-              rejectedCount: 0,
+              acceptedCount,
+              rejectedCount,
               reviewCreatedCount,
               reviewMatchedCount,
+              sentimentSummary: persistedSentimentSummary,
             };
           },
         );
-        for (const item of prepared)
-          if (item.sentimentResult) {
-            recordSentimentAnalysisOutcome(
-              sentimentAnalysisSummary,
-              item.sentimentResult,
-            );
-          }
-        requestReviewPersistenceCounts.created += reviewCreatedCount;
-        requestReviewPersistenceCounts.matched += reviewMatchedCount;
-        success += prepared.length;
+        success += acceptedCount;
       } catch (error: unknown) {
         if (process.env.MF02_HTTP_E2E_DIAGNOSTICS === "1") {
           const meta =
@@ -953,6 +1009,14 @@ export async function POST(req: NextRequest) {
       | undefined;
     let finalizedByThisRequest = false;
     let keywordStages: Array<{ id: string; subjectProductId: string | null }> = [];
+    let salesDownstreamStages: Array<{
+      id: string;
+      stageType: string;
+      frequency: string | null;
+      subjectProductId: string;
+      status: string;
+      errorCategory?: string | null;
+    }> = [];
     await prisma.$transaction(async (tx) => {
       const lockedRun = await tx.$queryRaw<Array<{ id: string }>>`
         SELECT "id" FROM "DatasetUploadRun" WHERE "id" = ${uploadRun.id} AND "ownerUserId" = ${user.id} FOR UPDATE
@@ -1009,6 +1073,21 @@ export async function POST(req: NextRequest) {
           ownerUserId: user.id,
           productIds: resolvedProductIds,
         });
+      } else {
+        const resolvedProducts = await tx.product.findMany({
+          where: {
+            datasetId: dataset.id,
+            userId: user.id,
+            sales: { some: {} },
+          },
+          select: { id: true },
+          orderBy: { id: "asc" },
+        });
+        salesDownstreamStages = await enqueueSalesDownstreamStages(tx, {
+          uploadRunId: latest.id,
+          ownerUserId: user.id,
+          productIds: resolvedProducts.map(({ id }) => id),
+        });
       }
       finalizedByThisRequest = true;
     });
@@ -1018,44 +1097,23 @@ export async function POST(req: NextRequest) {
     skipped = finalizedDataset.rowsRejected;
     totalUploadRows = success + skipped;
 
-    const productsForPipeline = await prisma.product.findMany({
-      where: { datasetId: dataset.id, userId: user.id },
-      select: { id: true, name: true, externalProductKey: true },
-    });
-    for (const product of productsForPipeline) {
-      productCache.set(
-        product.externalProductKey
-          ? `external:${product.externalProductKey}`
-          : `product:${product.id}`,
-        { id: product.id, name: product.name },
-      );
-    }
-    if (datasetType === "SALES") {
-      const persistedSales = await prisma.sales.findMany({
-        where: { product: { datasetId: dataset.id, userId: user.id } },
-        select: { productId: true },
-        distinct: ["productId"],
-      });
-      persistedSales.forEach((sale) => salesProductIds.add(sale.productId));
-    }
-    const finalReviewCounts = await prisma.datasetUploadBatch.aggregate({
-      where: {
-        uploadRunId: uploadRun.id,
-        ownerUserId: user.id,
-        status: "COMPLETED",
-      },
-      _sum: { reviewCreatedCount: true, reviewMatchedCount: true },
-    });
-    reviewPersistenceCounts.created =
-      finalReviewCounts._sum.reviewCreatedCount ?? 0;
-    reviewPersistenceCounts.matched =
-      finalReviewCounts._sum.reviewMatchedCount ?? 0;
-    reviewPersistenceCounts.failed = 0;
     const persistedRunBatches = await prisma.datasetUploadBatch.findMany({
       where: { uploadRunId: uploadRun.id, ownerUserId: user.id },
-      select: { status: true, acceptedCount: true, rejectedCount: true },
+      select: {
+        status: true,
+        acceptedCount: true,
+        rejectedCount: true,
+        reviewCreatedCount: true,
+        reviewMatchedCount: true,
+        sentimentSummary: true,
+      },
     });
     const persistedSummary = summarizeUploadBatches(persistedRunBatches);
+    reviewPersistenceCounts.created = persistedSummary.reviewCreated;
+    reviewPersistenceCounts.matched = persistedSummary.reviewMatched;
+    reviewPersistenceCounts.failed = 0;
+    const persistedSentimentSummary =
+      summarizeCompletedBatchSentiments(persistedRunBatches);
     if (
       persistedSummary.accepted +
         persistedSummary.rejected +
@@ -1068,7 +1126,7 @@ export async function POST(req: NextRequest) {
     // ── Opportunistic dispatch uses the same fenced stage worker as the persistent worker. ──
     const keywordResults: Array<{
       productId: string;
-      status: "success" | "error";
+      status: "success" | "error" | "queued";
       category?: string;
     }> = [];
     const requestKeywordSummary = async ({
@@ -1089,7 +1147,7 @@ export async function POST(req: NextRequest) {
       signal: AbortSignal;
     }) =>
       requestInternalService({
-        serviceUrl: AI_URL,
+        serviceUrl: resolveSentimentServiceUrl(),
         secret: INTERNAL_API_SECRET,
         path: `/update-keyword-summary/${encodeURIComponent(productId)}`,
         method: "POST",
@@ -1134,110 +1192,78 @@ export async function POST(req: NextRequest) {
         }
       }
     }
+    if (keywordStages.length > 0 && keywordResults.length === 0) {
+      for (const stage of keywordStages) {
+        if (!stage.subjectProductId) continue;
+        keywordResults.push({
+          productId: stage.subjectProductId,
+          status: "queued",
+        });
+      }
+    }
 
-    // ── TRIGGER FORECASTING V2 + INSIGHT ───────────────────────────────────
-    // Satu pipeline resmi: V2 Daily -> V2 Weekly -> Insight dari hasil V2 Daily.
-    // Tidak memanggil endpoint legacy /predict-demand atau GET /generate-insight.
-    const products = (
-      claimedAnyBatch && finalizedByThisRequest
-        ? Array.from(productCache.values())
-        : []
-    ).filter(
-      ({ id: productId }) =>
-        datasetType === "SALES" && salesProductIds.has(productId),
-    );
-
-    let forecastSuccess = 0;
-    let insightSuccess = 0;
-    let pipelineSuccess = 0;
+    // ── DURABLE SALES DOWNSTREAM REPORTING ─────────────────────────────────
+    // FORECAST D/W and INSIGHT D are enqueued atomically during finalization.
+    // The upload request never waits for AI work and only reports durable state.
     const pipelineResults: Array<{
       productId: string;
       productName: string;
-      daily: "success" | "error";
-      weekly: "success" | "error";
-      insight: "success" | "error" | "skipped";
+      daily: "success" | "error" | "queued";
+      weekly: "success" | "error" | "queued";
+      insight: "success" | "error" | "skipped" | "queued";
       dailyFailure?: string;
       weeklyFailure?: string;
       insightFailure?: string;
     }> = [];
 
-    // Proses per produk secara berurutan untuk menghindari lonjakan komputasi Prophet.
-    for (const { name: productName, id: productId } of products) {
-      const result: {
-        productId: string;
-        productName: string;
-        daily: "success" | "error";
-        weekly: "success" | "error";
-        insight: "success" | "error" | "skipped";
-        dailyFailure?: string;
-        weeklyFailure?: string;
-        insightFailure?: string;
-      } = {
-        productId,
-        productName,
-        daily: "error",
-        weekly: "error",
-        insight: "skipped",
-      };
-
-      for (const frequency of ["D", "W"] as const) {
-        const request = await requestInternalService({
-          serviceUrl: AI_URL,
-          secret: INTERNAL_API_SECRET,
-          path: `/forecast/v2/${encodeURIComponent(productId)}?frequency=${frequency}`,
-          timeoutMs: 120000,
+    if (datasetType === "SALES" && salesDownstreamStages.length > 0) {
+      const salesProducts = await prisma.product.findMany({
+        where: { datasetId: dataset.id, userId: user.id, sales: { some: {} } },
+        select: { id: true, name: true },
+        orderBy: { id: "asc" },
+      });
+      const stagesByProduct = new Map<string, typeof salesDownstreamStages>();
+      for (const stage of salesDownstreamStages) {
+        const list = stagesByProduct.get(stage.subjectProductId) ?? [];
+        list.push(stage);
+        stagesByProduct.set(stage.subjectProductId, list);
+      }
+      for (const product of salesProducts) {
+        const productStages = stagesByProduct.get(product.id) ?? [];
+        const stageFor = (stageType: string, frequency: string) =>
+          productStages.find(
+            (item) => item.stageType === stageType && item.frequency === frequency,
+          );
+        const statusFor = (stageType: string, frequency: string) => {
+          const stage = stageFor(stageType, frequency);
+          if (stage?.status === "COMPLETED") return "success" as const;
+          if (stage?.status === "FAILED") return "error" as const;
+          return "queued" as const;
+        };
+        const failureFor = (stageType: string, frequency: string) => {
+          const stage = stageFor(stageType, frequency);
+          return stage?.status === "FAILED"
+            ? stage.errorCategory ?? "stage_failed"
+            : undefined;
+        };
+        const daily = statusFor("FORECAST", "D");
+        const weekly = statusFor("FORECAST", "W");
+        const insight = statusFor("INSIGHT", "D");
+        const dailyFailure = failureFor("FORECAST", "D");
+        const weeklyFailure = failureFor("FORECAST", "W");
+        const insightFailure = failureFor("INSIGHT", "D");
+        pipelineResults.push({
+          productId: product.id,
+          productName: product.name,
+          daily,
+          weekly,
+          insight,
+          ...(dailyFailure ? { dailyFailure } : {}),
+          ...(weeklyFailure ? { weeklyFailure } : {}),
+          ...(insightFailure ? { insightFailure } : {}),
         });
-        const category = !request.ok
-          ? request.category
-          : request.response.ok
-            ? undefined
-            : safeUpstreamCategory(request.response.status);
-        if (category) {
-          if (frequency === "D") result.dailyFailure = category;
-          else result.weeklyFailure = category;
-          continue;
-        }
-        result[frequency === "D" ? "daily" : "weekly"] = "success";
       }
-
-      if (result.daily === "success") {
-        forecastSuccess++;
-        const request = await requestInternalService({
-          serviceUrl: AI_URL,
-          secret: INTERNAL_API_SECRET,
-          path: `/generate-insight/${encodeURIComponent(productId)}`,
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ frequency: "D" }),
-          timeoutMs: 120000,
-        });
-        const category = !request.ok
-          ? request.category
-          : request.response.ok
-            ? undefined
-            : safeUpstreamCategory(request.response.status);
-        if (category) {
-          result.insight = "error";
-          result.insightFailure = category;
-        } else {
-          result.insight = "success";
-          insightSuccess++;
-        }
-      }
-
-      if (
-        result.daily === "success" &&
-        result.weekly === "success" &&
-        result.insight === "success"
-      ) {
-        pipelineSuccess++;
-      }
-      pipelineResults.push(result);
     }
-
-    console.log(
-      `🎉 Pipeline V2 selesai — Daily: ${forecastSuccess}/${products.length} | Insight: ${insightSuccess}/${products.length} | Lengkap: ${pipelineSuccess}/${products.length}`,
-    );
 
     // ── KIRIM NOTIFIKASI KE USER ──────────────────────────────────────────
     const notificationCreated = await runOptionalUploadAction(async () => {
@@ -1264,7 +1290,6 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const sentimentAttemptCount = sentimentAnalysisAttempts.total;
     return NextResponse.json({
       message: "Proses upload data selesai dengan sukses",
       dataset: {
@@ -1275,14 +1300,21 @@ export async function POST(req: NextRequest) {
       validation: { duplicateSalesRows },
       success,
       skipped,
-      sentimentAnalysis: sentimentAnalysisSummary,
+      sentimentAnalysis: {
+        analyzedByAi: persistedSentimentSummary.analyzedByAi,
+        fallbackNeutral: persistedSentimentSummary.fallbackNeutral,
+        fallbackByReason: { ...persistedSentimentSummary.fallbackByReason },
+      },
       sentimentAnalysisAttempts: {
-        ...sentimentAnalysisAttempts,
+        total: persistedSentimentSummary.attempted,
+        analyzedByAi: persistedSentimentSummary.analyzedByAi,
+        fallbackNeutral: persistedSentimentSummary.fallbackNeutral,
+        fallbackByReason: { ...persistedSentimentSummary.fallbackByReason },
       },
       sentimentAnalysisPersistence: {
         ...buildSentimentAnalysisPersistence(
-          requestReviewPersistenceCounts,
-          sentimentAttemptCount,
+          reviewPersistenceCounts,
+          persistedSentimentSummary.attempted,
         ),
       },
       reviewPersistence: {
@@ -1294,6 +1326,19 @@ export async function POST(req: NextRequest) {
         keywordResults,
         pipelineResults,
       ),
+      downstreamStages:
+        datasetType === "SALES"
+          ? salesDownstreamStages.map((stage) => ({
+              stageId: stage.id,
+              stageType: stage.stageType,
+              frequency: stage.frequency,
+              productId: stage.subjectProductId,
+              status: stage.status,
+              ...(stage.errorCategory
+                ? { errorCategory: stage.errorCategory }
+                : {}),
+            }))
+          : [],
     });
   } catch (globalError: unknown) {
     if (process.env.MF02_HTTP_E2E_DIAGNOSTICS === "1") {

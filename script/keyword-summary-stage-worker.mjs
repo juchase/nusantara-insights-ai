@@ -5,6 +5,11 @@ import {
   readKeywordWorkerConfiguration,
   runKeywordSummaryWorker,
 } from "../lib/keyword-summary-worker-runtime.mjs";
+import { processNextKeywordSummaryStage } from "../lib/keyword-summary-stage.mjs";
+import {
+  processNextForecastStage,
+  processNextInsightStage,
+} from "../lib/sales-downstream-stage.mjs";
 
 async function main() {
   const {
@@ -21,37 +26,91 @@ async function main() {
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 
+  const requestKeywordSummary = async ({
+    stageId,
+    retryCycle,
+    attemptNumber,
+    workerToken,
+    inputFingerprint,
+    productId,
+    signal,
+  }) =>
+    requestInternalService({
+      serviceUrl: aiServiceBaseUrl,
+      secret: internalApiSecret,
+      path: `/update-keyword-summary/${encodeURIComponent(productId)}`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        input_fingerprint: inputFingerprint,
+        stage_id: stageId,
+        retry_cycle: retryCycle,
+        attempt_number: attemptNumber,
+        worker_token: workerToken,
+      }),
+      timeoutMs: 120000,
+      signal,
+    });
+
+  const requestForecast = async ({ productId, frequency, signal }) =>
+    requestInternalService({
+      serviceUrl: aiServiceBaseUrl,
+      secret: internalApiSecret,
+      path: `/forecast/v2/${encodeURIComponent(productId)}?frequency=${frequency}`,
+      method: "POST",
+      timeoutMs: 120000,
+      signal,
+    });
+
+  const requestInsight = async ({
+    productId,
+    scope,
+    productMappingId,
+    signal,
+  }) => {
+    const payload = { frequency: "D" };
+    if (scope === "MAPPED_COMBINED") {
+      payload.scope = "MAPPED_COMBINED";
+      payload.productMappingId = productMappingId;
+    } else if (scope === "SALES_ONLY") {
+      payload.scope = "SALES_ONLY";
+    }
+    return requestInternalService({
+      serviceUrl: aiServiceBaseUrl,
+      secret: internalApiSecret,
+      path: `/generate-insight/${encodeURIComponent(productId)}`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      timeoutMs: 120000,
+      signal,
+    });
+  };
+
   try {
     await runKeywordSummaryWorker({
       prisma,
       pollIntervalMs,
       drainTimeoutMs,
       signal: shutdownController.signal,
-      requestKeywordSummary: async ({
-        stageId,
-        retryCycle,
-        attemptNumber,
-        workerToken,
-        inputFingerprint,
-        productId,
-        signal,
-      }) =>
-        requestInternalService({
-          serviceUrl: aiServiceBaseUrl,
-          secret: internalApiSecret,
-          path: `/update-keyword-summary/${encodeURIComponent(productId)}`,
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            input_fingerprint: inputFingerprint,
-            stage_id: stageId,
-            retry_cycle: retryCycle,
-            attempt_number: attemptNumber,
-            worker_token: workerToken,
-          }),
-          timeoutMs: 120000,
-          signal,
-        }),
+      stageTypes: ["KEYWORD_SUMMARY", "FORECAST", "INSIGHT"],
+      requestKeywordSummary,
+      processNext: async (args) => {
+        const keyword = await processNextKeywordSummaryStage({
+          ...args,
+          requestKeywordSummary: args.requestKeywordSummary,
+        });
+        if (keyword.status !== "idle") return keyword;
+        const forecast = await processNextForecastStage({
+          ...args,
+          requestForecast,
+        });
+        if (forecast.status !== "idle") return forecast;
+        return processNextInsightStage({
+          ...args,
+          requestInsight,
+        });
+      },
     });
   } finally {
     process.removeListener("SIGINT", shutdown);

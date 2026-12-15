@@ -65,7 +65,7 @@ export default function SentimentDistribution({
         </div>
       </div>
 
-      <p className="text-xs text-muted mb-4">30 hari terakhir</p>
+      <p className="text-xs text-muted mb-4">Seluruh ulasan valid (agregasi terkini)</p>
 
       <div className="flex flex-col gap-3">
         {BARS.map((bar) => (

@@ -34,7 +34,11 @@ type ProductInsightContext = {
   freq?: "D" | "W" | null;
   scope: string;
   productMappingId?: string | null;
-  provenance?: { reviewDatasetId?: string | null } | null;
+  provenance?: {
+    reviewProductId?: string | null;
+    reviewDatasetId?: string | null;
+    salesDatasetId?: string | null;
+  } | null;
 };
 type Product = {
   id: string;
@@ -108,22 +112,34 @@ export default function DashboardPage() {
     color: "green" | "yellow" | "red" | "gray";
   } | null>(null);
   const [modelUsed, setModelUsed] = useState<string>("");
-  const selectedProductData = products.find((item) => item.id === selectedProduct);
-  const productContexts = selectedProductData?.contexts ?? EMPTY_PRODUCT_CONTEXTS;
+  const selectedProductData = products.find(
+    (item) => item.id === selectedProduct,
+  );
+  const productContexts =
+    selectedProductData?.contexts ?? EMPTY_PRODUCT_CONTEXTS;
   const selectableContexts = productContexts.filter((context) =>
     Boolean(getInsightContextKey(selectedProduct, context)),
   );
-  const contextResolution = useMemo(() => resolveDashboardInsightContext(
-    selectedProduct,
-    productContexts,
-    selectedContextKey,
-  ), [selectedProduct, productContexts, selectedContextKey]);
-  const selectedContext = contextResolution.kind === "selected" ? contextResolution.context : null;
+  const contextResolution = useMemo(
+    () =>
+      resolveDashboardInsightContext(
+        selectedProduct,
+        productContexts,
+        selectedContextKey,
+      ),
+    [selectedProduct, productContexts, selectedContextKey],
+  );
+  const selectedContext =
+    contextResolution.kind === "selected" ? contextResolution.context : null;
   const effectiveContextKey = selectedContext
-    ? getInsightContextKey(selectedProduct, selectedContext) ?? ""
+    ? (getInsightContextKey(selectedProduct, selectedContext) ?? "")
     : "";
   const freq = selectedContext?.frequency ?? "D";
   const salesProducts = products.filter((item) => item.datasetType === "SALES");
+  const reviewProductId =
+    selectedContext?.scope === "MAPPED_COMBINED"
+      ? (selectedContext.provenance?.reviewProductId ?? null)
+      : null;
 
   // ── AUTH CHECK ─────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -144,7 +160,8 @@ export default function DashboardPage() {
         if (salesData.length > 0) {
           const savedProductId = getSelectedProductId();
           const initialProduct =
-            salesData.find((item) => item.id === savedProductId) ?? salesData[0];
+            salesData.find((item) => item.id === savedProductId) ??
+            salesData[0];
           setSelectedProduct(initialProduct.id);
         } else {
           setSelectedProduct("");
@@ -171,14 +188,31 @@ export default function DashboardPage() {
   }, [selectedProduct]);
 
   // ── ANALYTICS ─────────────────────────────────────────────────────────────
+  // ── ANALYTICS ─────────────────────────────────────────────────────────────
   useEffect(() => {
-    if (!selectedProduct || !session) return;
+    if (!session) return;
+
+    // Tidak ada mapping REVIEW yang valid untuk konteks aktif.
+    if (!reviewProductId) {
+      setTopKeywords([]);
+      setChartData([]);
+      setStats({
+        totalReviews: 0,
+        avgRating: 0,
+        totalProducts: products.length,
+      });
+      setAnalyticsLoading(false);
+      return;
+    }
+
+    let cancelled = false;
 
     const loadAnalytics = async () => {
       try {
         setAnalyticsLoading(true);
+
         const analytics = await safeFetch<DashboardAnalyticsResponse>(
-          `/api/dashboard-analytics?productId=${selectedProduct}`,
+          `/api/dashboard-analytics?productId=${encodeURIComponent(reviewProductId)}`,
           {
             topKeywords: [],
             chartData: [],
@@ -187,6 +221,9 @@ export default function DashboardPage() {
             sentimentStats: { positive: 0, neutral: 0, negative: 0 },
           },
         );
+
+        if (cancelled) return;
+
         setTopKeywords(analytics.topKeywords || []);
         setChartData(analytics.chartData || []);
         setStats({
@@ -195,11 +232,16 @@ export default function DashboardPage() {
           totalProducts: products.length,
         });
       } finally {
-        setAnalyticsLoading(false);
+        if (!cancelled) setAnalyticsLoading(false);
       }
     };
+
     loadAnalytics();
-  }, [selectedProduct, products.length, session]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [reviewProductId, products.length, session]);
 
   // ── INSIGHT ───────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -208,11 +250,13 @@ export default function DashboardPage() {
     if (contextResolution.kind !== "selected" || !selectedContext) {
       setInsight(null);
       setInsightLoading(false);
-      setInsightError(contextResolution.kind === "required"
-        ? "Pilih konteks Insight yang tersedia."
-        : contextResolution.kind === "invalid"
-          ? "Konteks yang dipilih tidak tersedia lagi. Pilih konteks aktif secara eksplisit."
-          : "");
+      setInsightError(
+        contextResolution.kind === "required"
+          ? "Pilih konteks Insight yang tersedia."
+          : contextResolution.kind === "invalid"
+            ? "Konteks yang dipilih tidak tersedia lagi. Pilih konteks aktif secara eksplisit."
+            : "",
+      );
       setForecastSummary(null);
       setGrowth(0);
       setConfidence(null);
@@ -234,28 +278,46 @@ export default function DashboardPage() {
         setConfidenceContext(null);
         setModelUsed("");
         setLoadedInsightContextKey("");
-        const response = await fetch(buildInsightReadUrl(selectedProduct, selectedContext), {
-          cache: "no-store",
-          signal: controller.signal,
-        });
+        const response = await fetch(
+          buildInsightReadUrl(selectedProduct, selectedContext),
+          {
+            cache: "no-store",
+            signal: controller.signal,
+          },
+        );
         const insightData = await response.json().catch(() => null);
-        if (response.status === 409 && insightData?.code === "CONTEXT_REQUIRED") {
-          setProducts((current) => current.map((product) => product.id === selectedProduct
-            ? { ...product, contexts: insightData.contexts ?? [] }
-            : product));
+        if (
+          response.status === 409 &&
+          insightData?.code === "CONTEXT_REQUIRED"
+        ) {
+          setProducts((current) =>
+            current.map((product) =>
+              product.id === selectedProduct
+                ? { ...product, contexts: insightData.contexts ?? [] }
+                : product,
+            ),
+          );
           setSelectedContextKey("");
-          setInsightError("Pilih konteks Insight yang tersedia sebelum melihat hasil.");
+          setInsightError(
+            "Pilih konteks Insight yang tersedia sebelum melihat hasil.",
+          );
           return;
         }
         if (!response.ok) {
-          setInsightError(insightData?.code === "INVALID_CONTEXT"
-            ? "Konteks atau ProductMapping sudah tidak valid. Muat ulang daftar produk dan pilih konteks yang masih aktif."
-            : insightData?.error || insightData?.message || "Insight untuk konteks ini tidak dapat dimuat.");
+          setInsightError(
+            insightData?.code === "INVALID_CONTEXT"
+              ? "Konteks atau ProductMapping sudah tidak valid. Muat ulang daftar produk dan pilih konteks yang masih aktif."
+              : insightData?.error ||
+                  insightData?.message ||
+                  "Insight untuk konteks ini tidak dapat dimuat.",
+          );
           return;
         }
         if (!insightData) return;
         if (!insightResponseMatchesContext(insightData, selectedContext)) {
-          setInsightError("Respons Insight tidak cocok dengan konteks yang dipilih. Hasil tidak ditampilkan.");
+          setInsightError(
+            "Respons Insight tidak cocok dengan konteks yang dipilih. Hasil tidak ditampilkan.",
+          );
           return;
         }
         setInsight({
@@ -291,7 +353,11 @@ export default function DashboardPage() {
         setModelUsed(insightData.modelVersion || "prophet");
       } catch (error) {
         if (!controller.signal.aborted) {
-          setInsightError(error instanceof Error ? error.message : "Insight tidak dapat dimuat.");
+          setInsightError(
+            error instanceof Error
+              ? error.message
+              : "Insight tidak dapat dimuat.",
+          );
         }
       } finally {
         if (!controller.signal.aborted) setInsightLoading(false);
@@ -299,7 +365,13 @@ export default function DashboardPage() {
     };
     loadInsight();
     return () => controller.abort();
-  }, [selectedProduct, session, effectiveContextKey, contextResolution.kind, selectedContext]);
+  }, [
+    selectedProduct,
+    session,
+    effectiveContextKey,
+    contextResolution.kind,
+    selectedContext,
+  ]);
 
   // ── FORECAST ──────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -319,14 +391,16 @@ export default function DashboardPage() {
           `/api/predictions/${encodeURIComponent(selectedProduct)}?freq=${selectedContext.frequency}`,
           { cache: "no-store", signal: controller.signal },
         );
-        const forecast = response.ok ? await response.json() : { sales: [], predictions: [] };
+        const forecast = response.ok
+          ? await response.json()
+          : { sales: [], predictions: [] };
         setForecastData(
           mergeForecastData(
             forecast.sales,
             forecast.predictions,
           ) as ForecastPoint[],
         );
-        if (!modelUsed) setModelUsed("prophet");
+        setModelUsed((current) => current || "prophet");
       } catch {
         if (!controller.signal.aborted) setForecastData([]);
       } finally {
@@ -335,26 +409,49 @@ export default function DashboardPage() {
     };
     loadForecast();
     return () => controller.abort();
-  }, [selectedProduct, session, effectiveContextKey, loadedInsightContextKey]);
+  }, [
+    selectedProduct,
+    session,
+    selectedContext,
+    effectiveContextKey,
+    loadedInsightContextKey,
+  ]);
 
   // ── COMPLAINTS ────────────────────────────────────────────────────────────
   useEffect(() => {
-    if (!selectedProduct || !session) return;
+    if (!session) return;
+
+    if (!reviewProductId) {
+      setComplaints([]);
+      setComplaintsLoading(false);
+      return;
+    }
+
+    let cancelled = false;
 
     const loadComplaints = async () => {
       try {
         setComplaintsLoading(true);
+
         const complaintsData = await safeFetch(
-          `/api/complaints/${selectedProduct}`,
+          `/api/complaints/${encodeURIComponent(reviewProductId)}`,
           { topKeywords: [] },
         );
+
+        if (cancelled) return;
+
         setComplaints(complaintsData.topKeywords || []);
       } finally {
-        setComplaintsLoading(false);
+        if (!cancelled) setComplaintsLoading(false);
       }
     };
+
     loadComplaints();
-  }, [selectedProduct, session]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [reviewProductId, session]);
 
   // ── FORECAST DATA FRESHNESS ──────────────────────────────────────────────
   const actualDates = forecastData
@@ -409,14 +506,22 @@ export default function DashboardPage() {
       <section className="glass-card space-y-2 rounded-xl border border-border p-4">
         <h2 className="text-sm font-semibold">Konteks Insight dan Forecast</h2>
         {!selectedProduct ? (
-          <p className="text-sm text-muted">Pilih Product SALES untuk melihat konteks analisis.</p>
+          <p className="text-sm text-muted">
+            Pilih Product SALES untuk melihat konteks analisis.
+          </p>
         ) : selectableContexts.length === 0 ? (
-          <p className="text-sm text-muted">Belum ada konteks Insight aktif untuk Product ini.</p>
-        ) : selectableContexts.length === 1 && contextResolution.kind !== "invalid" ? (
-          <p className="text-sm text-muted">{insightContextLabel(selectableContexts[0])}</p>
+          <p className="text-sm text-muted">
+            Belum ada konteks Insight aktif untuk Product ini.
+          </p>
+        ) : selectableContexts.length === 1 &&
+          contextResolution.kind !== "invalid" ? (
+          <p className="text-sm text-muted">
+            {insightContextLabel(selectableContexts[0])}
+          </p>
         ) : (
           <label className="block max-w-2xl text-sm">
-            Pilih konteks aktif. Forecast memakai frequency yang sama dengan Insight.
+            Pilih konteks aktif. Forecast memakai frequency yang sama dengan
+            Insight.
             <select
               aria-label="Pilih konteks Insight dan Forecast"
               value={selectedContext ? effectiveContextKey : ""}
@@ -426,21 +531,37 @@ export default function DashboardPage() {
               <option value="">Pilih konteks</option>
               {selectableContexts.map((context) => {
                 const key = getInsightContextKey(selectedProduct, context)!;
-                return <option key={key} value={key}>{insightContextLabel(context)}</option>;
+                return (
+                  <option key={key} value={key}>
+                    {insightContextLabel(context)}
+                  </option>
+                );
               })}
             </select>
           </label>
         )}
-        {contextResolution.kind === "invalid" && selectableContexts.length === 0 && (
-          <button type="button" onClick={async () => {
-            const refreshed = await safeFetch<Product[]>("/api/products", []);
-            setProducts(refreshed);
-            setSelectedContextKey("");
-          }} className="text-xs text-primary underline">
-            Cari ulang konteks aktif
-          </button>
+        {contextResolution.kind === "invalid" &&
+          selectableContexts.length === 0 && (
+            <button
+              type="button"
+              onClick={async () => {
+                const refreshed = await safeFetch<Product[]>(
+                  "/api/products",
+                  [],
+                );
+                setProducts(refreshed);
+                setSelectedContextKey("");
+              }}
+              className="text-xs text-primary underline"
+            >
+              Cari ulang konteks aktif
+            </button>
+          )}
+        {insightError && (
+          <p role="alert" className="text-sm text-danger">
+            {insightError}
+          </p>
         )}
-        {insightError && <p role="alert" className="text-sm text-danger">{insightError}</p>}
       </section>
 
       <ProductRanking />

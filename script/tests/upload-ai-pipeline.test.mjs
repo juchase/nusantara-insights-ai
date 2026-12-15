@@ -34,3 +34,27 @@ test("empty downstream scope is reported as not applicable, not a successful AI 
   assert.equal(summary.keywordPipeline.status, "not_applicable");
   assert.equal(summary.aiPipeline.status, "not_applicable");
 });
+
+test("queued downstream stages are reported as queued without claiming completion", () => {
+  const summary = summarizeUploadAiPipeline(
+    "PROCESSED",
+    [{ productId: "review-1", status: "queued" }],
+    [{
+      productId: "sales-1",
+      productName: "Product",
+      daily: "queued",
+      weekly: "queued",
+      insight: "queued",
+    }],
+  );
+  assert.equal(summary.datasetPersistence, "PROCESSED");
+  assert.equal(summary.keywordPipeline.status, "queued");
+  assert.equal(summary.keywordPipeline.queued, 1);
+  assert.equal(summary.keywordPipeline.success, 0);
+  assert.equal(summary.aiPipeline.status, "queued");
+  assert.equal(summary.aiPipeline.queued, 1);
+  assert.equal(summary.aiPipeline.forecastDailySuccess, 0);
+  assert.equal(summary.aiPipeline.forecastWeeklySuccess, 0);
+  assert.equal(summary.aiPipeline.insightSuccess, 0);
+  assert.equal(summary.aiPipeline.completeSuccess, 0);
+});

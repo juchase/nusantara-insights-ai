@@ -217,6 +217,8 @@ model Product {
   insights       Insight[]
   KeywordSummary KeywordSummary[]
   processingStages DatasetProcessingStage[] @relation("StageSubjectProduct")
+  ForecastGeneration ForecastGeneration[]
+  ForecastGenerationCounter ForecastGenerationCounter[]
 
   forecastModelSelections ForecastModelSelection[]
   reviewMappings ProductMapping[] @relation("ReviewMappedProduct")
@@ -279,6 +281,7 @@ model DatasetUploadRun {
   dataset Dataset @relation(fields: [datasetId, ownerUserId], references: [id, ownerUserId], onDelete: Restrict)
   batches DatasetUploadBatch[]
   processingStages DatasetProcessingStage[] @relation("StageUploadRun")
+  ForecastGeneration ForecastGeneration[]
 
   @@unique([id, ownerUserId])
   @@unique([id, datasetId, ownerUserId], map: "DatasetUploadRun_id_dataset_owner_key")
@@ -305,6 +308,7 @@ model DatasetUploadBatch {
   rejectedCount            Int                      @default(0)
   reviewCreatedCount       Int                      @default(0)
   reviewMatchedCount       Int                      @default(0)
+  sentimentSummary         Json?
   errorCategory            String?                  @db.VarChar(100)
   createdAt                DateTime                 @default(now())
   updatedAt                DateTime                 @updatedAt
@@ -354,7 +358,9 @@ model DatasetProcessingStage {
   productMapping ProductMapping?  @relation("StageProductMapping", fields: [productMappingId, subjectProductId, subjectDatasetId, ownerUserId], references: [id, salesProductId, salesDatasetId, ownerUserId], onDelete: Restrict, map: "Stage_product_mapping_sales_context_fkey")
   attempts       DatasetProcessingStageAttempt[]
   retryRequests  DatasetProcessingStageRetryRequest[]
+  ForecastGeneration ForecastGeneration?
 
+  @@unique([id, uploadRunId, subjectProductId, frequency, inputFingerprint, processorVersion, stageType], map: "DatasetProcessingStage_forecast_context_key")
   @@index([ownerUserId, status, createdAt], map: "DatasetProcessingStage_owner_status_created_idx")
   @@index([status, leaseExpiresAt], map: "DatasetProcessingStage_status_lease_idx")
   @@index([status, nextAttemptAt, createdAt], map: "DatasetProcessingStage_status_next_attempt_created_idx")
@@ -385,6 +391,7 @@ model DatasetProcessingStageAttempt {
 
   stage           DatasetProcessingStage @relation(fields: [stageId], references: [id], onDelete: Restrict, map: "StageAttempt_stage_fkey")
   requestedByUser User?                   @relation("StageAttemptRequester", fields: [requestedByUserRef], references: [id], onDelete: SetNull, map: "StageAttempt_requester_fkey")
+  Prediction Prediction[]
 
   @@unique([stageId, retryCycle, attemptNumber], map: "DatasetProcessingStageAttempt_cycle_number_key")
   @@unique([id, stageId], map: "DatasetProcessingStageAttempt_id_stage_key")
@@ -521,9 +528,17 @@ model Prediction {
   freq      ForecastFrequency @default(D)
   createdAt DateTime @default(now())
 
+  forecastGenerationId String?
+  forecastStageId String?
+  forecastInputFingerprint String?
+  successfulAttemptId String?
+  DatasetProcessingStageAttempt DatasetProcessingStageAttempt? @relation(fields: [successfulAttemptId, forecastStageId], references: [id, stageId], onDelete: Restrict, map: "Prediction_forecast_attempt_fkey")
+  ForecastGeneration ForecastGeneration? @relation(fields: [forecastGenerationId, forecastStageId, productId, freq, forecastInputFingerprint], references: [id, stageId, productId, frequency, inputFingerprint], map: "Prediction_forecast_generation_fkey")
   product Product @relation(fields: [productId], references: [id])
 
   @@unique([productId, freq, predictionDate], map: "Prediction_product_freq_date_key")
+  @@index([forecastGenerationId], map: "Prediction_forecast_generation_idx")
+  @@index([successfulAttemptId], map: "Prediction_successful_attempt_idx")
 }
 
 model ForecastModelSelection {
@@ -769,4 +784,53 @@ model ProductMasterMappingEvent {
 
   @@unique([mappingId, mappingVersion], map: "ProductMasterMappingEvent_mapping_version_key")
   @@index([ownerUserId, mappingId, createdAt], map: "ProductMasterMappingEvent_owner_mapping_created_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model ForecastGeneration {
+  id                                                                                                                                  String                     @id
+  uploadRunId                                                                                                                         String
+  datasetId                                                                                                                           String
+  ownerUserId                                                                                                                         String
+  productId                                                                                                                           String
+  frequency                                                                                                                           ForecastFrequency
+  generationNumber                                                                                                                    Int                        @default(0)
+  stageId                                                                                                                             String                     @unique(map: "ForecastGeneration_stage_key")
+  stageType                                                                                                                           DatasetProcessingStageType @default(FORECAST)
+  processorVersion                                                                                                                    String
+  executionFormatVersion                                                                                                              String                     @default("forecast-execution-v1")
+  inputFingerprint                                                                                                                    String
+  executionFingerprint                                                                                                                String
+  selectionSnapshot                                                                                                                   Json
+  createdAt                                                                                                                           DateTime                   @default(now())
+  ForecastGenerationCounter_ForecastGeneration_productId_frequencyToForecastGenerationCounter                                         ForecastGenerationCounter  @relation("ForecastGeneration_productId_frequencyToForecastGenerationCounter", fields: [productId, frequency], references: [productId, frequency], map: "ForecastGeneration_counter_fkey")
+  Product                                                                                                                             Product                    @relation(fields: [productId, datasetId, ownerUserId], references: [id, datasetId, userId], map: "ForecastGeneration_product_owner_fkey")
+  DatasetProcessingStage                                                                                                              DatasetProcessingStage     @relation(fields: [stageId, uploadRunId, productId, frequency, inputFingerprint, processorVersion, stageType], references: [id, uploadRunId, subjectProductId, frequency, inputFingerprint, processorVersion, stageType], map: "ForecastGeneration_stage_context_fkey")
+  DatasetUploadRun                                                                                                                    DatasetUploadRun           @relation(fields: [uploadRunId, datasetId, ownerUserId], references: [id, datasetId, ownerUserId], map: "ForecastGeneration_upload_run_context_fkey")
+  ForecastGenerationCounter_ForecastGenerationCounter_activeGenerationId_productId_frequency_lastGenerationNumberToForecastGeneration ForecastGenerationCounter? @relation("ForecastGenerationCounter_activeGenerationId_productId_frequency_lastGenerationNumberToForecastGeneration")
+  Prediction                                                                                                                          Prediction[]
+
+  @@unique([id, productId, frequency, generationNumber], map: "ForecastGeneration_id_product_frequency_number_key")
+  @@unique([id, stageId, productId, frequency, inputFingerprint], map: "ForecastGeneration_prediction_provenance_key")
+  @@unique([productId, frequency, generationNumber], map: "ForecastGeneration_product_frequency_number_key")
+  @@unique([stageId, uploadRunId, productId, frequency, inputFingerprint, processorVersion, stageType], map: "ForecastGeneration_stage_context_key")
+  @@unique([uploadRunId, productId, frequency], map: "ForecastGeneration_upload_product_frequency_key")
+  @@index([uploadRunId, frequency], map: "ForecastGeneration_run_frequency_idx")
+}
+
+/// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model ForecastGenerationCounter {
+  productId                                                                                                                    String
+  frequency                                                                                                                    ForecastFrequency
+  lastGenerationNumber                                                                                                         Int                  @default(0)
+  activeGenerationId                                                                                                           String?              @unique(map: "ForecastGenerationCounter_active_key")
+  createdAt                                                                                                                    DateTime             @default(now())
+  updatedAt                                                                                                                    DateTime
+  ForecastGeneration_ForecastGeneration_productId_frequencyToForecastGenerationCounter                                         ForecastGeneration[] @relation("ForecastGeneration_productId_frequencyToForecastGenerationCounter")
+  ForecastGeneration_ForecastGenerationCounter_activeGenerationId_productId_frequency_lastGenerationNumberToForecastGeneration ForecastGeneration?  @relation("ForecastGenerationCounter_activeGenerationId_productId_frequency_lastGenerationNumberToForecastGeneration", fields: [activeGenerationId, productId, frequency, lastGenerationNumber], references: [id, productId, frequency, generationNumber], map: "ForecastGenerationCounter_active_generation_fkey")
+  Product                                                                                                                      Product              @relation(fields: [productId], references: [id], map: "ForecastGenerationCounter_product_fkey")
+
+  @@id([productId, frequency])
+  @@unique([activeGenerationId, productId, frequency, lastGenerationNumber], map: "ForecastGenerationCounter_active_context_key")
+  @@index([frequency, activeGenerationId], map: "ForecastGenerationCounter_active_frequency_idx")
 }

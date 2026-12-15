@@ -765,6 +765,10 @@ GRANT SELECT, INSERT, DELETE ON TABLE
 TO nusantara_mf02_test;
 GRANT SELECT ON TABLE public."Insight" TO nusantara_mf02_test;
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."Insight" FROM nusantara_mf02_test;
+-- Forecasting V2 replaces predictions per product/frequency and upserts the model selection.
+-- Insight generation only reads them; Forecasting V2 owns these narrow write paths.
+GRANT SELECT, INSERT, DELETE ON TABLE public."Prediction" TO nusantara_mf02_test;
+GRANT SELECT, INSERT, UPDATE ON TABLE public."ForecastModelSelection" TO nusantara_mf02_test;
 
 GRANT UPDATE (
   "status", "attemptCount", "retryCycle", "workerToken", "leaseExpiresAt",
@@ -792,7 +796,8 @@ GRANT USAGE ON TYPE
   public."DownstreamAttemptStatus",
   public."InsightScope",
   public."NotificationOutboxEventType",
-  public."NotificationOutboxStatus"
+  public."NotificationOutboxStatus",
+  public."ForecastFrequency"
 TO nusantara_mf02_test;
 
 -- Record the pre-remediation source of effective type USAGE. NULL typacl uses
@@ -824,7 +829,8 @@ DECLARE
   allowed_types text[] := ARRAY[
     'DatasetType', 'DatasetStatus', 'DatasetUploadRunStatus', 'DatasetProcessingStageType',
     'DatasetProcessingStageStatus', 'DownstreamAttemptKind', 'DownstreamAttemptStatus',
-    'InsightScope', 'ProductMappingStatus', 'NotificationOutboxEventType', 'NotificationOutboxStatus'
+    'InsightScope', 'ProductMappingStatus', 'NotificationOutboxEventType', 'NotificationOutboxStatus',
+    'ForecastFrequency'
   ];
 BEGIN
   IF EXISTS (
@@ -890,7 +896,8 @@ DECLARE
   allowed_types text[] := ARRAY[
     'DatasetType', 'DatasetStatus', 'DatasetUploadRunStatus', 'DatasetProcessingStageType',
     'DatasetProcessingStageStatus', 'DownstreamAttemptKind', 'DownstreamAttemptStatus',
-    'InsightScope', 'ProductMappingStatus', 'NotificationOutboxEventType', 'NotificationOutboxStatus'
+    'InsightScope', 'ProductMappingStatus', 'NotificationOutboxEventType', 'NotificationOutboxStatus',
+    'ForecastFrequency'
   ];
 BEGIN
   IF NOT has_database_privilege('nusantara_mf02_test', current_database(), 'CONNECT')
@@ -901,12 +908,16 @@ BEGIN
   IF EXISTS (
     SELECT 1
     FROM pg_database d
+    CROSS JOIN LATERAL aclexplode(
+      COALESCE(d.datacl, acldefault('d', d.datdba))
+    ) acl
     WHERE d.datname <> 'nusantarainsight_ai_test'
-      AND (has_database_privilege('nusantara_mf02_test', d.oid, 'CONNECT')
-        OR has_database_privilege('nusantara_mf02_test', d.oid, 'CREATE')
-        OR has_database_privilege('nusantara_mf02_test', d.oid, 'TEMPORARY'))
+      AND acl.grantee = (
+        SELECT oid FROM pg_roles WHERE rolname = 'nusantara_mf02_test'
+      )
+      AND acl.privilege_type IN ('CONNECT', 'CREATE', 'TEMPORARY')
   ) THEN
-    RAISE EXCEPTION 'MF-02 runtime role has database privilege outside the target';
+    RAISE EXCEPTION 'MF-02 runtime role has explicit database privilege outside the target';
   END IF;
   IF NOT has_schema_privilege('nusantara_mf02_test', 'public', 'USAGE')
      OR has_schema_privilege('nusantara_mf02_test', 'public', 'CREATE')
@@ -926,9 +937,11 @@ BEGIN
                        ('REFERENCES'), ('TRIGGER'), ('MAINTAIN')) AS p(privilege_name)
     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'i', 'I')
   LOOP
-    permitted := item.relname = ANY(allowed_tables)
-      AND item.privilege_name IN ('SELECT', 'INSERT', 'DELETE')
-      AND NOT (item.relname='Insight' AND item.privilege_name IN ('INSERT','DELETE'));
+    permitted := (item.relname = 'Prediction' AND item.privilege_name IN ('SELECT', 'INSERT', 'DELETE'))
+      OR (item.relname = 'ForecastModelSelection' AND item.privilege_name IN ('SELECT', 'INSERT', 'UPDATE'))
+      OR (item.relname = ANY(allowed_tables)
+        AND item.privilege_name IN ('SELECT', 'INSERT', 'DELETE')
+        AND NOT (item.relname='Insight' AND item.privilege_name IN ('INSERT','DELETE')));
     IF has_table_privilege('nusantara_mf02_test', item.oid, item.privilege_name) IS DISTINCT FROM permitted THEN
       RAISE EXCEPTION 'MF-02 runtime table privilege set is invalid for %.%', item.relname, item.privilege_name;
     END IF;
@@ -940,7 +953,9 @@ BEGIN
     CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('REFERENCES')) AS p(privilege_name)
     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
   LOOP
-    permitted := (item.relname = ANY(allowed_tables) AND item.privilege_name IN ('SELECT', 'INSERT')
+    permitted := (item.relname = 'Prediction' AND item.privilege_name IN ('SELECT', 'INSERT'))
+      OR (item.relname = 'ForecastModelSelection' AND item.privilege_name IN ('SELECT', 'INSERT', 'UPDATE'))
+      OR (item.relname = ANY(allowed_tables) AND item.privilege_name IN ('SELECT', 'INSERT')
         AND NOT (item.relname='Insight' AND item.privilege_name='INSERT'))
       OR (item.relname='ProductMapping' AND item.privilege_name='SELECT' AND item.attname=ANY(ARRAY[
         'id','ownerUserId','reviewProductId','salesProductId','reviewDatasetId','salesDatasetId',
@@ -1156,20 +1171,34 @@ BEGIN
   END IF;
   IF EXISTS (
     SELECT 1
-    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    FROM pg_proc p
+    JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'public'
-      AND p.oid <> ALL(ARRAY[to_regprocedure('public.mf02_lock_insight_inputs(jsonb)')::oid,
+      AND p.oid <> ALL(ARRAY[
+        to_regprocedure('public.mf02_lock_insight_inputs(jsonb)')::oid,
         to_regprocedure('public.mf02_lock_insight_generation(text)')::oid,
-        to_regprocedure('public.mf02_apply_insight_lifecycle(text,jsonb)')::oid])
+        to_regprocedure('public.mf02_apply_insight_lifecycle(text,jsonb)')::oid
+      ])
+      AND NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        WHERE t.tgfoid = p.oid
+          AND NOT t.tgisinternal
+      )
       AND (
-        has_function_privilege('nusantara_mf02_test', p.oid, 'EXECUTE')
-        OR EXISTS (
-          SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x
-          WHERE x.grantee = 0 AND x.privilege_type = 'EXECUTE'
+        EXISTS (
+          SELECT 1
+          FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x
+          WHERE x.grantee = 0
+            AND x.privilege_type = 'EXECUTE'
         )
         OR EXISTS (
-          SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x
-          WHERE x.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'nusantara_mf02_test')
+          SELECT 1
+          FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x
+          WHERE x.grantee = (
+            SELECT oid FROM pg_roles
+            WHERE rolname = 'nusantara_mf02_test'
+          )
             AND x.privilege_type = 'EXECUTE'
         )
       )

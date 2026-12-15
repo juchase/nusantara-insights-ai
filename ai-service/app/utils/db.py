@@ -3,7 +3,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.utils.database_url import load_database_url, sqlalchemy_database_url
 
-DATABASE_URL = load_database_url()
+DATABASE_URL = load_database_url(variable_name="AI_DATABASE_URL")
 
 engine = create_engine(
     sqlalchemy_database_url(DATABASE_URL),
@@ -24,3 +24,4 @@ def get_db():
         yield db
     finally:
         db.close()
+

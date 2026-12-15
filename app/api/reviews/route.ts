@@ -5,6 +5,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "../auth/[...nextauth]/route";
 import {
   analyzeSentimentInternally,
+  resolveSentimentServiceUrl,
   SentimentInputError,
   validateSentimentText,
 } from "@/lib/internal-sentiment-client.mjs";
@@ -92,7 +93,7 @@ export async function POST(request: NextRequest) {
     }
 
     const sentimentResult = await analyzeSentimentInternally({
-      serviceUrl: process.env.AI_SERVICE_URL || process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000",
+      serviceUrl: resolveSentimentServiceUrl(),
       secret: process.env.INTERNAL_API_SECRET,
       text: normalizedReviewText,
     });
@@ -117,8 +118,11 @@ export async function POST(request: NextRequest) {
       data: result.review,
     });
   } catch (error: unknown) {
+    console.error("Gagal menyimpan review", {
+      category: error instanceof Error ? error.name : "unknown",
+    });
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Internal Server Error" },
+      { error: "Internal Server Error" },
       { status: 500 },
     );
   }

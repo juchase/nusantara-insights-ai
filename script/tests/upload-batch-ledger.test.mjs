@@ -3,10 +3,13 @@ import assert from "node:assert/strict";
 import {
   buildUploadBatchPlan,
   classifyUploadRecovery,
+  normalizeBatchSentimentSummary,
+  summarizeCompletedBatchSentiments,
   summarizeUploadBatches,
   uploadBatchesNeedingClaim,
   uploadPlanMatches,
   uploadTotalsReconcile,
+  validateBatchSentimentSummary,
 } from "../../lib/upload-batch-ledger.mjs";
 import {
   claimUploadBatch,
@@ -221,6 +224,237 @@ test("reconciles checkpoint totals and summarizes only completed batches", () =>
   });
 });
 
+test("sentiment summary normalization treats legacy null and malformed values as zero", () => {
+  const zero = { attempted: 0, analyzedByAi: 0, fallbackNeutral: 0, fallbackByReason: {} };
+  for (const value of [
+    null,
+    undefined,
+    "invalid",
+    42,
+    [],
+    { attempted: 3, analyzedByAi: 2, fallbackNeutral: 0 },
+    { attempted: -1, analyzedByAi: 0, fallbackNeutral: 0, fallbackByReason: {} },
+    { attempted: 2, analyzedByAi: 1, fallbackNeutral: 1, fallbackByReason: { timeout: 2 } },
+  ]) {
+    assert.deepEqual(normalizeBatchSentimentSummary(value), zero);
+  }
+  const valid = {
+    attempted: 3,
+    analyzedByAi: 2,
+    fallbackNeutral: 1,
+    fallbackByReason: { timeout: 1 },
+  };
+  assert.deepEqual(normalizeBatchSentimentSummary(valid), valid);
+  assert.deepEqual(validateBatchSentimentSummary(valid), valid);
+  assert.throws(
+    () => validateBatchSentimentSummary({ attempted: 3, analyzedByAi: 2, fallbackNeutral: 0, fallbackByReason: {} }),
+    /UPLOAD_SENTIMENT_SUMMARY_INVALID/,
+  );
+  assert.throws(
+    () => validateBatchSentimentSummary({ attempted: 2, analyzedByAi: 2, fallbackNeutral: 0, fallbackByReason: { timeout: 1 } }),
+    /UPLOAD_SENTIMENT_SUMMARY_INVALID/,
+  );
+});
+
+test("validateBatchSentimentSummary rejects malformed and inconsistent fallbackByReason", () => {
+  const invalidCases = [
+    {
+      attempted: 2,
+      analyzedByAi: 1,
+      fallbackNeutral: 1,
+      fallbackByReason: JSON.parse('{"__proto__":1}'),
+    },
+    {
+      attempted: 2,
+      analyzedByAi: 1,
+      fallbackNeutral: 1,
+      fallbackByReason: { "   ": 1 },
+    },
+    {
+      attempted: 2,
+      analyzedByAi: 1,
+      fallbackNeutral: 1,
+      fallbackByReason: { timeout: "1" },
+    },
+    {
+      attempted: 2,
+      analyzedByAi: 1,
+      fallbackNeutral: 1,
+      fallbackByReason: ["timeout"],
+    },
+    {
+      attempted: 3,
+      analyzedByAi: 1,
+      fallbackNeutral: 2,
+      fallbackByReason: { timeout: 1 },
+    },
+    {
+      attempted: 3,
+      analyzedByAi: 2,
+      fallbackNeutral: 1,
+      fallbackByReason: { timeout: 1, service_unavailable: 1 },
+    },
+    {
+      attempted: 1,
+      analyzedByAi: 0,
+      fallbackNeutral: 1,
+      fallbackByReason: {},
+    },
+    {
+      attempted: 1,
+      analyzedByAi: 0,
+      fallbackNeutral: 1,
+      fallbackByReason: { "": 1 },
+    },
+    {
+      attempted: 1,
+      analyzedByAi: 0,
+      fallbackNeutral: 1,
+    },
+  ];
+  for (const summary of invalidCases) {
+    assert.throws(
+      () => validateBatchSentimentSummary(summary),
+      (error) =>
+        error instanceof TypeError &&
+        error.message === "UPLOAD_SENTIMENT_SUMMARY_INVALID",
+    );
+  }
+
+  const zeroFallback = {
+    attempted: 2,
+    analyzedByAi: 2,
+    fallbackNeutral: 0,
+    fallbackByReason: {},
+  };
+  assert.deepEqual(validateBatchSentimentSummary(zeroFallback), zeroFallback);
+
+  const multipleReasons = {
+    attempted: 4,
+    analyzedByAi: 2,
+    fallbackNeutral: 2,
+    fallbackByReason: { timeout: 1, service_unavailable: 1 },
+  };
+  assert.deepEqual(validateBatchSentimentSummary(multipleReasons), multipleReasons);
+});
+
+test("normalizer requires all summary fields and treats unsafe or blank reason keys as malformed", () => {
+  const zero = { attempted: 0, analyzedByAi: 0, fallbackNeutral: 0, fallbackByReason: {} };
+  assert.deepEqual(
+    normalizeBatchSentimentSummary({
+      attempted: 3,
+      analyzedByAi: 2,
+      fallbackNeutral: 0,
+    }),
+    zero,
+  );
+  assert.deepEqual(
+    normalizeBatchSentimentSummary({
+      attempted: 1,
+      analyzedByAi: 0,
+      fallbackNeutral: 1,
+      fallbackByReason: { "   ": 1 },
+    }),
+    zero,
+  );
+  assert.deepEqual(
+    normalizeBatchSentimentSummary({
+      attempted: 1,
+      analyzedByAi: 0,
+      fallbackNeutral: 1,
+      fallbackByReason: JSON.parse('{"__proto__":1}'),
+    }),
+    zero,
+  );
+  const valid = {
+    attempted: 4,
+    analyzedByAi: 2,
+    fallbackNeutral: 2,
+    fallbackByReason: { timeout: 1, service_unavailable: 1 },
+  };
+  assert.deepEqual(normalizeBatchSentimentSummary(valid), valid);
+  assert.deepEqual(validateBatchSentimentSummary(valid), valid);
+  assert.equal(Object.getPrototypeOf(valid.fallbackByReason), Object.prototype);
+});
+
+test("completed batch sentiment reconstruction ignores non-completed batches and legacy null summaries", () => {
+  const completedA = {
+    status: "COMPLETED",
+    sentimentSummary: {
+      attempted: 50,
+      analyzedByAi: 48,
+      fallbackNeutral: 2,
+      fallbackByReason: { timeout: 1, service_unavailable: 1 },
+    },
+  };
+  const completedB = {
+    status: "COMPLETED",
+    sentimentSummary: {
+      attempted: 2,
+      analyzedByAi: 1,
+      fallbackNeutral: 1,
+      fallbackByReason: { timeout: 1 },
+    },
+  };
+  const legacyCompleted = { status: "COMPLETED", sentimentSummary: null };
+  const failed = {
+    status: "FAILED",
+    sentimentSummary: { attempted: 9, analyzedByAi: 9, fallbackNeutral: 0, fallbackByReason: {} },
+  };
+  const processing = {
+    status: "PROCESSING",
+    sentimentSummary: { attempted: 7, analyzedByAi: 7, fallbackNeutral: 0, fallbackByReason: {} },
+  };
+  assert.deepEqual(
+    summarizeCompletedBatchSentiments([completedA, legacyCompleted, completedB, failed, processing]),
+    {
+      attempted: 52,
+      analyzedByAi: 49,
+      fallbackNeutral: 3,
+      fallbackByReason: { timeout: 2, service_unavailable: 1 },
+    },
+  );
+  assert.deepEqual(summarizeCompletedBatchSentiments([null, "bad", {}]), {
+    attempted: 0,
+    analyzedByAi: 0,
+    fallbackNeutral: 0,
+    fallbackByReason: {},
+  });
+});
+
+test("completed batch with defensively rejected rows still reconciles to recordCount", () => {
+  const run = {
+    status: "PROCESSING",
+    expectedBatchCount: 1,
+    expectedRecordCount: 2,
+    preRejectedCount: 1,
+  };
+  const batch = {
+    batchNumber: 0,
+    sourceRecordStart: 2,
+    sourceRecordEndExclusive: 4,
+    recordCount: 2,
+    status: "COMPLETED",
+    acceptedCount: 1,
+    rejectedCount: 1,
+    reviewCreatedCount: 1,
+    reviewMatchedCount: 0,
+    completedAt: new Date(),
+  };
+  assert.equal(uploadTotalsReconcile(run, [batch]), true);
+  assert.deepEqual(summarizeUploadBatches([batch]), {
+    total: 1,
+    completed: 1,
+    pending: 0,
+    processing: 0,
+    failed: 0,
+    accepted: 1,
+    rejected: 1,
+    reviewCreated: 1,
+    reviewMatched: 0,
+  });
+});
+
 test("atomic batch wrapper locks claim, persists rows, and checkpoints before transaction returns", async () => {
   const calls = [];
   const tx = {
@@ -255,6 +489,76 @@ test("atomic batch wrapper locks claim, persists rows, and checkpoints before tr
   );
   assert.deepEqual(calls, ["lock", "persist", ["checkpoint", "COMPLETED"]]);
   assert.equal(result.committedCheckpoint, true);
+});
+
+test("commit stores validated sentimentSummary with the COMPLETED checkpoint", async () => {
+  const updates = [];
+  const tx = {
+    $queryRaw: async () => [{ id: "batch-1" }],
+    datasetUploadBatch: {
+      updateMany: async ({ data }) => {
+        updates.push(data);
+        return { count: 1 };
+      },
+    },
+  };
+  const prisma = { $transaction: async (callback) => callback(tx) };
+  const sentimentSummary = {
+    attempted: 2,
+    analyzedByAi: 1,
+    fallbackNeutral: 1,
+    fallbackByReason: { timeout: 1 },
+  };
+  await commitClaimedUploadBatch(
+    prisma,
+    {
+      batchId: "batch-1",
+      uploadRunId: "run-1",
+      ownerUserId: "owner-1",
+      workerToken: "worker-1",
+      acceptedCount: 2,
+      rejectedCount: 0,
+      reviewCreatedCount: 2,
+      reviewMatchedCount: 0,
+    },
+    async () => ({ acceptedCount: 2, rejectedCount: 0, reviewCreatedCount: 2, reviewMatchedCount: 0, sentimentSummary }),
+  );
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].status, "COMPLETED");
+  assert.deepEqual(updates[0].sentimentSummary, sentimentSummary);
+});
+
+test("commit rejects invalid sentimentSummary before checkpoint update", async () => {
+  let updates = 0;
+  const tx = {
+    $queryRaw: async () => [{ id: "batch-1" }],
+    datasetUploadBatch: {
+      updateMany: async () => {
+        updates++;
+        return { count: 1 };
+      },
+    },
+  };
+  const prisma = { $transaction: async (callback) => callback(tx) };
+  await assert.rejects(
+    () =>
+      commitClaimedUploadBatch(
+        prisma,
+        {
+          batchId: "batch-1",
+          uploadRunId: "run-1",
+          ownerUserId: "owner-1",
+          workerToken: "worker-1",
+        },
+        async () => ({
+          acceptedCount: 1,
+          rejectedCount: 0,
+          sentimentSummary: { attempted: 2, analyzedByAi: 1, fallbackNeutral: 0, fallbackByReason: {} },
+        }),
+      ),
+    /UPLOAD_SENTIMENT_SUMMARY_INVALID/,
+  );
+  assert.equal(updates, 0);
 });
 
 test("lost claim and persistence error prevent checkpoint update", async () => {

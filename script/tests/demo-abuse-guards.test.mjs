@@ -10,13 +10,15 @@ import {
   lockExpiredDemoUserIds,
   MAX_ACTIVE_DEMO_ACCOUNTS,
 } from "../../lib/demo-abuse-guards.mjs";
+import { cleanupExpiredDemoAccounts } from "../../lib/demo-cleanup.mjs";
 
 const spawnRoutePath = new URL("../../app/api/demo/spawn/route.ts", import.meta.url);
 const cleanupRoutePath = new URL("../../app/api/demo/cleanup/route.ts", import.meta.url);
+const cleanupLibPath = new URL("../../lib/demo-cleanup.mjs", import.meta.url);
 const schemaPath = new URL("../../prisma/schema.prisma", import.meta.url);
 const lockedDemoIds = ["demo-a", "demo-b"];
 
-async function loadCleanupPost(prisma, lockIds = lockedDemoIds) {
+async function loadCleanupPost(prisma) {
   const source = await readFile(cleanupRoutePath, "utf8");
   const executable = source
     .replace(/^import[\s\S]*?from\s+["'][^"']+["'];\s*/gm, "")
@@ -26,50 +28,96 @@ async function loadCleanupPost(prisma, lockIds = lockedDemoIds) {
     process: { env: { CRON_SECRET: "test-secret" } },
     NextResponse: { json: (body, options = {}) => ({ body, status: options.status ?? 200 }) },
     isValidCronAuthorization: (authorization, secret) => authorization === `Bearer ${secret}`,
-    lockExpiredDemoUserIds: async () => lockIds,
+    cleanupExpiredDemoAccounts,
     console: { log() {}, error() {} },
   });
 }
 
-function cleanupPrisma({ failOn = null } = {}) {
+function cleanupPrisma({
+  failOn = null,
+  expiredIds = lockedDemoIds,
+  blockedCreatorIds = [],
+  blockedValidatorIds = [],
+  blockedActorIds = [],
+} = {}) {
   const calls = [];
+  const rawCalls = [];
   let committed = false;
   let rolledBack = false;
   const models = [
     "datasetProcessingStage",
     "datasetProcessingStageAttempt",
+    "datasetProcessingStageRetryRequest",
+    "notification",
     "notificationOutbox",
-    "product",
+    "insight",
     "productMappingStatusEvent",
     "productMapping",
     "legacyProductMigration",
-    "insight",
+    "productMasterMappingEvent",
+    "productMasterMapping",
+    "productMaster",
     "keywordSummary",
     "forecastModelSelection",
     "prediction",
     "review",
     "sales",
     "aiLog",
+    "product",
     "datasetUploadRun",
     "dataset",
-    "notification",
     "user",
   ];
-  const tx = Object.fromEntries(models.map((model) => [model, {
-    async findMany(args) {
-      calls.push({ model, method: "findMany", args });
-      return model === "datasetProcessingStage"
-        ? [{ id: "stage-a" }, { id: "stage-b" }]
-        : model === "product"
-          ? [{ id: "product-a" }, { id: "product-b" }]
-          : [];
+  const tx = {
+    async $queryRaw(strings, ...values) {
+      const sql = strings.join("?");
+      rawCalls.push({ sql, values });
+      if (/"isDemo"/.test(sql) && /FOR UPDATE/.test(sql)) {
+        return expiredIds.map((id) => ({ id }));
+      }
+      if (/pg_advisory_xact_lock/.test(sql) && /hashtextextended/.test(sql)) {
+        return [{ locked: true }];
+      }
+      throw new Error(`Unexpected raw query: ${sql}`);
     },
-    async deleteMany(args) {
-      calls.push({ model, method: "deleteMany", args });
-      if (failOn === model) throw new Error(`fake ${model} failure`);
-      return { count: model === "user" ? lockedDemoIds.length : 1 };
-    },
-  }]));
+    ...Object.fromEntries(models.map((model) => [model, {
+      async findMany(args) {
+        calls.push({ model, method: "findMany", args });
+        if (model === "productMapping") {
+          if (args?.where?.createdByUserId) {
+            const asked = args.where.createdByUserId.in ?? [];
+            return blockedCreatorIds
+              .filter((id) => asked.includes(id))
+              .map((id) => ({ createdByUserId: id }));
+          }
+          if (args?.where?.lastValidatedByUserId) {
+            const asked = args.where.lastValidatedByUserId.in ?? [];
+            return blockedValidatorIds
+              .filter((id) => asked.includes(id))
+              .map((id) => ({ lastValidatedByUserId: id }));
+          }
+        }
+        if (model === "productMappingStatusEvent") {
+          const asked = args?.where?.actorUserId?.in ?? [];
+          return blockedActorIds
+            .filter((id) => asked.includes(id))
+            .map((id) => ({ actorUserId: id }));
+        }
+        return model === "datasetProcessingStage"
+          ? [{ id: "stage-a" }, { id: "stage-b" }]
+          : model === "product"
+            ? [{ id: "product-a" }, { id: "product-b" }]
+            : [];
+      },
+      async deleteMany(args) {
+        calls.push({ model, method: "deleteMany", args });
+        if (failOn === model) throw new Error(`fake ${model} failure`);
+        return {
+          count: model === "user" ? (args?.where?.id?.in?.length ?? 0) : 1,
+        };
+      },
+    }])),
+  };
   const prisma = {
     async $transaction(callback) {
       try {
@@ -82,7 +130,13 @@ function cleanupPrisma({ failOn = null } = {}) {
       }
     },
   };
-  return { prisma, calls, get committed() { return committed; }, get rolledBack() { return rolledBack; } };
+  return {
+    prisma,
+    calls,
+    rawCalls,
+    get committed() { return committed; },
+    get rolledBack() { return rolledBack; },
+  };
 }
 
 function normalized(value) {
@@ -172,13 +226,20 @@ test("spawn provisions only a new expiring demo identity in one transaction", as
   assert.doesNotMatch(source, /password:\s*["']demo123["']/);
 });
 
-test("cleanup deletes only the locked expired demo identities and rejects unauthorized calls", async () => {
-  const source = await readFile(cleanupRoutePath, "utf8");
-  assert.match(source, /isValidCronAuthorization\(authorization, cronSecret\)/);
-  assert.match(source, /lockExpiredDemoUserIds\(tx, now\)/);
-  assert.match(source, /isDemo:\s*true/);
-  assert.match(source, /expiresAt:\s*\{\s*lte:\s*now\s*\}/);
-  assert.match(source, /id:\s*\{\s*in:\s*ids\s*\}/);
+test("cleanup delegates to cleanupExpiredDemoAccounts and rejects unauthorized calls", async () => {
+  const routeSource = await readFile(cleanupRoutePath, "utf8");
+  const cleanupSource = await readFile(cleanupLibPath, "utf8");
+  assert.match(routeSource, /isValidCronAuthorization\(authorization, cronSecret\)/);
+  assert.match(
+    routeSource,
+    /prisma\.\$transaction\(\(tx\)\s*=>\s*cleanupExpiredDemoAccounts\(tx, now\)/,
+  );
+  assert.doesNotMatch(routeSource, /lockExpiredDemoUserIds/);
+  assert.match(cleanupSource, /cleanupExpiredDemoAccounts\(tx, now\)/);
+  assert.match(cleanupSource, /lockExpiredDemoUserIds\(tx, now\)/);
+  assert.match(cleanupSource, /isDemo:\s*true/);
+  assert.match(cleanupSource, /expiresAt:\s*\{\s*lte:\s*now\s*\}/);
+  assert.match(cleanupSource, /id:\s*\{\s*in:\s*ids\s*\}/);
 });
 
 test("cleanup removes only locked demo stages and outbox before dependent business rows", async () => {
@@ -189,27 +250,57 @@ test("cleanup removes only locked demo stages and outbox before dependent busine
   assert.equal(harness.committed, true);
   assert.equal(harness.rolledBack, false);
 
+  const lockQuery = harness.rawCalls.find((entry) => /"isDemo"/.test(entry.sql));
+  assert.match(lockQuery.sql, /FOR UPDATE/);
+  assert.match(lockQuery.sql, /"expiresAt"\s*<=\s*\?/);
+  const productLockIds = harness.rawCalls
+    .filter((entry) => /hashtextextended/.test(entry.sql))
+    .map((entry) => entry.values[0])
+    .sort();
+  assert.deepEqual(productLockIds, ["product-a", "product-b"]);
+
   const call = (model, method = "deleteMany") => harness.calls.findIndex((entry) => entry.model === model && entry.method === method);
   const stageLookup = harness.calls.find((entry) => entry.model === "datasetProcessingStage" && entry.method === "findMany");
   assert.deepEqual(normalized(stageLookup.args.where), { ownerUserId: { in: lockedDemoIds } });
+  const productLookup = harness.calls.find((entry) => entry.model === "product" && entry.method === "findMany");
+  assert.deepEqual(normalized(productLookup.args.where), { userId: { in: lockedDemoIds } });
   assert.deepEqual(normalized(harness.calls[call("datasetProcessingStageAttempt")].args.where), {
+    stageId: { in: ["stage-a", "stage-b"] },
+  });
+  assert.deepEqual(normalized(harness.calls[call("datasetProcessingStageRetryRequest")].args.where), {
     stageId: { in: ["stage-a", "stage-b"] },
   });
   assert.deepEqual(normalized(harness.calls[call("datasetProcessingStage")].args.where), {
     id: { in: ["stage-a", "stage-b"] }, ownerUserId: { in: lockedDemoIds },
   });
 
-  assert.ok(call("datasetProcessingStageAttempt") < call("datasetProcessingStage"));
+  assert.ok(call("datasetProcessingStageAttempt") < call("datasetProcessingStageRetryRequest"));
+  assert.ok(call("datasetProcessingStageRetryRequest") < call("datasetProcessingStage"));
   assert.ok(call("datasetProcessingStage") < call("productMappingStatusEvent"));
   assert.ok(call("datasetProcessingStage") < call("review"));
   assert.ok(call("datasetProcessingStage") < call("product"));
   assert.ok(call("datasetProcessingStage") < call("dataset"));
   assert.ok(call("datasetProcessingStage") < call("datasetUploadRun"));
+  assert.ok(call("notification") < call("notificationOutbox"));
   assert.ok(call("notificationOutbox") < call("insight"));
+  assert.ok(call("insight") < call("productMappingStatusEvent"));
+  assert.ok(call("productMappingStatusEvent") < call("productMapping"));
+  assert.ok(call("productMapping") < call("productMasterMappingEvent"));
+  assert.ok(call("productMasterMappingEvent") < call("productMasterMapping"));
+  assert.ok(call("productMasterMapping") < call("productMaster"));
+  assert.ok(call("productMaster") < call("keywordSummary"));
+  assert.ok(call("keywordSummary") < call("forecastModelSelection"));
+  assert.ok(call("forecastModelSelection") < call("prediction"));
+  assert.ok(call("prediction") < call("review"));
+  assert.ok(call("review") < call("sales"));
+  assert.ok(call("sales") < call("aiLog"));
+  assert.ok(call("aiLog") < call("product"));
   assert.ok(call("insight") < call("productMapping"));
   assert.ok(call("productMapping") < call("product"));
+  assert.ok(call("product") < call("datasetUploadRun"));
   assert.ok(call("product") < call("dataset"));
   assert.ok(call("datasetUploadRun") < call("dataset"));
+  assert.ok(call("dataset") < call("user"));
 
   const outboxWhere = harness.calls[call("notificationOutbox")].args.where;
   assert.deepEqual(normalized(outboxWhere), { ownerUserId: { in: lockedDemoIds } });
@@ -218,6 +309,9 @@ test("cleanup removes only locked demo stages and outbox before dependent busine
   const outboxAttemptModel = schema.match(/model NotificationOutboxAttempt \{([\s\S]*?)\n\}/)?.[1] ?? "";
   assert.match(outboxAttemptModel, /outbox\s+NotificationOutbox\s+@relation\([^\n]*onDelete:\s*Cascade/);
   assert.deepEqual(normalized(harness.calls[call("notification")].args.where), { userId: { in: lockedDemoIds } });
+  assert.deepEqual(normalized(harness.calls[call("keywordSummary")].args.where), {
+    productId: { in: ["product-a", "product-b"] },
+  });
   assert.deepEqual(normalized(harness.calls[call("datasetUploadRun")].args.where), {
     ownerUserId: { in: lockedDemoIds },
   });
@@ -225,6 +319,29 @@ test("cleanup removes only locked demo stages and outbox before dependent busine
   assert.deepEqual(userWhere.id, { in: lockedDemoIds });
   assert.equal(userWhere.isDemo, true);
   assert.equal(typeof userWhere.expiresAt.lte, "string");
+});
+
+test("cleanup excludes expired demo users referenced by external mapping activity", async () => {
+  for (const option of ["blockedCreatorIds", "blockedValidatorIds", "blockedActorIds"]) {
+    const harness = cleanupPrisma({ [option]: ["demo-b"] });
+    const post = await loadCleanupPost(harness.prisma);
+    const response = await post({ headers: { get: () => "Bearer test-secret" } });
+    assert.deepEqual(normalized(response), { body: { deleted: 1 }, status: 200 }, option);
+    assert.equal(harness.committed, true, option);
+    assert.equal(harness.rolledBack, false, option);
+
+    const userWhere = normalized(harness.calls.findLast((entry) => entry.model === "user" && entry.method === "deleteMany").args.where);
+    assert.deepEqual(userWhere.id, { in: ["demo-a"] }, option);
+    assert.equal(
+      harness.calls.some(
+        (entry) =>
+          entry.method === "deleteMany" &&
+          JSON.stringify(entry.args?.where ?? {}).includes("demo-b"),
+      ),
+      false,
+      `${option} must keep demo-b out of all delete predicates`,
+    );
+  }
 });
 
 test("cleanup failure rolls back the transaction and preserves the error response contract", async () => {
@@ -239,13 +356,17 @@ test("cleanup failure rolls back the transaction and preserves the error respons
 });
 
 test("cleanup leaves the user deletion response unchanged and rejects unauthorized calls", async () => {
-  const harness = cleanupPrisma();
-  const post = await loadCleanupPost(harness.prisma, []);
+  const harness = cleanupPrisma({ expiredIds: [] });
+  const post = await loadCleanupPost(harness.prisma);
   const unauthorized = await post({ headers: { get: () => "Bearer wrong" } });
   assert.deepEqual(normalized(unauthorized), { body: { error: "Unauthorized" }, status: 401 });
   assert.equal(harness.committed, false);
+  assert.equal(harness.calls.length, 0);
+  assert.equal(harness.rawCalls.length, 0);
   const authorizedEmpty = await post({ headers: { get: () => "Bearer test-secret" } });
   assert.deepEqual(normalized(authorizedEmpty), { body: { deleted: 0 }, status: 200 });
   assert.equal(harness.committed, true);
   assert.equal(harness.calls.length, 0);
+  assert.equal(harness.rawCalls.length, 1);
+  assert.match(harness.rawCalls[0].sql, /FOR UPDATE/);
 });

@@ -1,10 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { cleanupExpiredDemoAccounts } from "@/lib/demo-cleanup.mjs";
-import {
-  isValidCronAuthorization,
-  lockExpiredDemoUserIds,
-} from "@/lib/demo-abuse-guards.mjs";
+import { isValidCronAuthorization } from "@/lib/demo-abuse-guards.mjs";
 
 export async function POST(request: Request) {
   const cronSecret = process.env.CRON_SECRET;

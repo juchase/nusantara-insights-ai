@@ -122,6 +122,78 @@ class KeywordStageWriteFencingPostgreSQLTests(unittest.TestCase):
             if any(identity[key] != EXPECTED[key] for key in EXPECTED):
                 raise RuntimeError("Connected PostgreSQL identity is not the approved MF-02 test target")
 
+            # Cleanup uses a separate, independently verified admin connection.
+            raw_admin_url = os.environ.get("MF02_ADMIN_DATABASE_URL")
+            admin_parts = urlsplit(raw_admin_url or "")
+            admin_query = dict(parse_qsl(admin_parts.query))
+
+            if (
+                admin_parts.scheme not in (
+                    "postgres", "postgresql", "postgresql+psycopg2"
+                )
+                or admin_parts.hostname != EXPECTED["host"]
+                or admin_parts.port != EXPECTED["port"]
+                or admin_parts.path.lstrip("/") != EXPECTED["database"]
+                or admin_parts.username != "postgres"
+                or admin_query.get("schema", "public") != "public"
+            ):
+                raise RuntimeError(
+                    "MF02 cleanup URL must target the approved disposable database as postgres"
+                )
+
+            normalized_query = [
+                (key, value)
+                for key, value in parse_qsl(
+                    admin_parts.query, keep_blank_values=True
+                )
+                if key.lower() != "schema"
+            ]
+
+            admin_url = urlunsplit((
+                "postgresql+psycopg2",
+                admin_parts.netloc,
+                admin_parts.path,
+                urlencode(normalized_query),
+                admin_parts.fragment,
+            ))
+
+            cls.admin_engine = create_engine(
+                admin_url,
+                pool_pre_ping=True,
+                connect_args={"options": "-c search_path=public"},
+            )
+
+            with cls.admin_engine.connect() as admin_connection:
+                admin_identity = dict(admin_connection.execute(text("""
+                    SELECT current_database() AS database,
+                           session_user AS session_role,
+                           current_user AS role,
+                           r.rolsuper AS is_superuser,
+                           host(inet_server_addr()) AS server_address,
+                           inet_server_port() AS port,
+                           current_schema() AS schema,
+                           current_setting('server_version_num')::integer AS server_version_num
+                    FROM pg_roles r
+                    WHERE r.rolname = session_user
+                """)).mappings().one())
+
+            admin_identity["host"] = admin_parts.hostname
+
+            if (
+                admin_identity["database"] != EXPECTED["database"]
+                or admin_identity["host"] != EXPECTED["host"]
+                or admin_identity["server_address"] != EXPECTED["server_address"]
+                or admin_identity["port"] != EXPECTED["port"]
+                or admin_identity["schema"] != EXPECTED["schema"]
+                or admin_identity["server_version_num"] != EXPECTED["server_version_num"]
+                or admin_identity["session_role"] != "postgres"
+                or admin_identity["role"] != "postgres"
+                or admin_identity["is_superuser"] is not True
+            ):
+                raise RuntimeError(
+                    "MF02 cleanup connection is not the approved disposable postgres superuser"
+                )
+
             from sqlalchemy.orm import sessionmaker
             from app.services import keyword_service
             from app.utils import db as app_db
@@ -132,13 +204,19 @@ class KeywordStageWriteFencingPostgreSQLTests(unittest.TestCase):
             cls.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=cls.engine)
             cls.service = keyword_service
             cls.service.SessionLocal = cls.SessionLocal
-        except Exception:
-            cls.engine.dispose()
+        except BaseException:
+            if hasattr(cls, "engine"):
+                cls.engine.dispose()
+            if hasattr(cls, "admin_engine"):
+                cls.admin_engine.dispose()
             raise
 
     @classmethod
     def tearDownClass(cls):
-        cls.engine.dispose()
+        if hasattr(cls, "engine"):
+            cls.engine.dispose()
+        if hasattr(cls, "admin_engine"):
+            cls.admin_engine.dispose()
 
     def setUp(self):
         from sqlalchemy import text
@@ -252,7 +330,7 @@ class KeywordStageWriteFencingPostgreSQLTests(unittest.TestCase):
         from sqlalchemy import text
 
         try:
-            with self.engine.begin() as connection:
+            with self.admin_engine.begin() as connection:
                 for entity, table in (
                     ("retryRequest", '"DatasetProcessingStageRetryRequest"'),
                     ("attempt", '"DatasetProcessingStageAttempt"'),

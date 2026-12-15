@@ -2,6 +2,10 @@
 
 import { Info } from "lucide-react";
 import ForecastChartSkeleton from "@/components/dashboard/skeleton/ForecastChartSkeleton";
+import {
+  buildForecastChartMetrics,
+  hasFiniteNumber,
+} from "@/lib/forecast-chart-metrics.mjs";
 
 type ForecastPoint = {
   date: string;
@@ -31,31 +35,6 @@ type ForecastSummary = {
   lower: number;
   upper: number;
 };
-
-function getDemandAlert(growth: number): {
-  text: string;
-  className: string;
-} {
-  if (growth > 20)
-    return {
-      text: "Permintaan diprediksi meningkat signifikan",
-      className: "bg-secondary/20 text-secondary",
-    };
-  if (growth > 5)
-    return {
-      text: "Pertumbuhan permintaan moderat",
-      className: "bg-secondary/20 text-secondary",
-    };
-  if (growth < -10)
-    return {
-      text: "Permintaan diprediksi menurun",
-      className: "bg-danger/20 text-danger",
-    };
-  return {
-    text: "Permintaan diprediksi stabil",
-    className: "bg-tertiary/20 text-tertiary",
-  };
-}
 
 function IntervalBar({
   lower,
@@ -122,52 +101,22 @@ export default function ForecastChart({
   if (loading) return <ForecastChartSkeleton />;
   if (!data || data.length === 0) return null;
 
-  const latestActual = [...data].reverse().find((d) => d.actual)?.actual;
-  const avgPredicted =
-    forecastSummary?.avg ??
-    (() => {
-      const vals = data.filter((d) => d.predicted).map((d) => d.predicted ?? 0);
-      return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
-    })();
+  const {
+    latestActual,
+    avgPredicted,
+    growthDisplay,
+    growthColor,
+    alert,
+  } = buildForecastChartMetrics({ data, growth, forecastSummary });
 
   const hasInterval =
     forecastSummary &&
-    forecastSummary.lower !== undefined &&
-    forecastSummary.upper !== undefined &&
+    hasFiniteNumber(forecastSummary.lower) &&
+    hasFiniteNumber(forecastSummary.upper) &&
     forecastSummary.upper > forecastSummary.lower;
 
-  const alert = getDemandAlert(growth);
   const unitLabel = freq === "W" ? "minggu" : "hari";
   const period = freq === "W" ? 4 : 7;
-
-  const shouldShowAbsUnit = (latestActual ?? 0) < 10 || avgPredicted < 10;
-  let growthDisplay = "";
-  let growthColor = "var(--color-tertiary)";
-
-  if (shouldShowAbsUnit) {
-    const unitDifference = Math.round(avgPredicted - (latestActual ?? 0));
-    if (unitDifference > 0) {
-      growthDisplay = `+${unitDifference} unit`;
-      growthColor = "var(--color-secondary)";
-    } else if (unitDifference < 0) {
-      growthDisplay = `${unitDifference} unit`;
-      growthColor = "var(--color-danger)";
-    } else {
-      growthDisplay = `0 unit`;
-      growthColor = "var(--color-tertiary)";
-    }
-  } else {
-    if (growth > 0) {
-      growthDisplay = `+${growth}%`;
-      growthColor = "var(--color-secondary)";
-    } else if (growth < 0) {
-      growthDisplay = `${growth}%`;
-      growthColor = "var(--color-danger)";
-    } else {
-      growthDisplay = `0%`;
-      growthColor = "var(--color-tertiary)";
-    }
-  }
 
   if (modelUsed === "moving_average") {
     return (
@@ -207,9 +156,9 @@ export default function ForecastChart({
               </div>
             </div>
             <p className="text-4xl sm:text-5xl font-bold text-secondary flex items-baseline gap-2">
-              {avgPredicted
+              {avgPredicted != null
                 ? Math.round(avgPredicted).toLocaleString("id-ID")
-                : "—"}
+                : "-"}
               <span className="text-base text-muted font-normal">
                 unit/{unitLabel}
               </span>
@@ -261,7 +210,9 @@ export default function ForecastChart({
                 </div>
               </div>
               <p className="text-2xl font-bold text-foreground">
-                {latestActual ? latestActual.toLocaleString("id-ID") : "—"}
+                {latestActual != null
+                  ? latestActual.toLocaleString("id-ID")
+                  : "-"}
               </p>
               <p className="text-[10px] text-muted mt-1">unit terjual</p>
             </div>
@@ -279,9 +230,9 @@ export default function ForecastChart({
                 </div>
               </div>
               <p className="text-2xl font-bold text-foreground">
-                {avgPredicted
+                {avgPredicted != null
                   ? Math.round(avgPredicted).toLocaleString("id-ID")
-                  : "—"}
+                  : "-"}
               </p>
               <p className="text-[10px] text-muted mt-1">unit/{unitLabel}</p>
             </div>
@@ -414,7 +365,9 @@ export default function ForecastChart({
               </div>
             </div>
             <p className="text-2xl font-bold text-foreground">
-              {latestActual ? latestActual.toLocaleString("id-ID") : "—"}
+              {latestActual != null
+                ? latestActual.toLocaleString("id-ID")
+                : "-"}
             </p>
             <p className="text-[10px] text-muted mt-1">unit terjual</p>
           </div>
@@ -432,9 +385,9 @@ export default function ForecastChart({
               </div>
             </div>
             <p className="text-2xl font-bold text-foreground">
-              {avgPredicted
+              {avgPredicted != null
                 ? Math.round(avgPredicted).toLocaleString("id-ID")
-                : "—"}
+                : "-"}
             </p>
             <p className="text-[10px] text-muted mt-1">unit/{unitLabel}</p>
           </div>

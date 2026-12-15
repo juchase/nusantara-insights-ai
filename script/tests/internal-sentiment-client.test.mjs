@@ -4,9 +4,13 @@ import test from "node:test";
 import {
   analyzeSentimentInternally,
   createSentimentAnalysisSummary,
+  DEFAULT_SENTIMENT_SERVICE_URL,
+  DEFAULT_SENTIMENT_TIMEOUT_MS,
   MAX_SENTIMENT_TEXT_LENGTH,
   recordSentimentAnalysisOutcome,
   resolveInternalAiBaseUrl,
+  resolveSentimentServiceUrl,
+  sentimentForReviewPersistence,
   SentimentInputError,
   validateSentimentText,
 } from "../../lib/internal-sentiment-client.mjs";
@@ -30,17 +34,32 @@ test("sentiment input validation shares the 10,000 UTF-16-unit contract", () => 
 });
 
 test("invalid sentiment input is rejected before any service request", async () => {
-  let calls = 0;
-  await assert.rejects(
-    analyzeSentimentInternally({
-      serviceUrl: "http://localhost:8000",
-      secret: "test-only-secret",
-      text: "",
-      fetchImpl: async () => { calls += 1; throw new Error("must not be called"); },
-    }),
-    (error) => error instanceof SentimentInputError && error.code === "SENTIMENT_INPUT_TEXT_EMPTY",
-  );
-  assert.equal(calls, 0);
+  const cases = [
+    ["", "SENTIMENT_INPUT_TEXT_EMPTY"],
+    [" \t ", "SENTIMENT_INPUT_TEXT_EMPTY"],
+    ["x".repeat(MAX_SENTIMENT_TEXT_LENGTH + 1), "SENTIMENT_INPUT_TOO_LONG"],
+    ["\ud800", "SENTIMENT_INPUT_UNICODE_INVALID"],
+  ];
+  for (const [text, code] of cases) {
+    let calls = 0;
+    await assert.rejects(
+      analyzeSentimentInternally({
+        serviceUrl: "http://localhost:8000",
+        secret: "test-only-secret",
+        text,
+        fetchImpl: async () => { calls += 1; throw new Error("must not be called"); },
+      }),
+      (error) => error instanceof SentimentInputError && error.code === code,
+    );
+    assert.equal(calls, 0);
+  }
+
+  const summary = createSentimentAnalysisSummary();
+  assert.deepEqual(summary, {
+    analyzedByAi: 0,
+    fallbackNeutral: 0,
+    fallbackByReason: {},
+  });
 });
 
 test("accepts remote HTTPS service URLs", () => {
@@ -48,6 +67,51 @@ test("accepts remote HTTPS service URLs", () => {
     resolveInternalAiBaseUrl("https://ai.example.test:8443/service/"),
     "https://ai.example.test:8443/service",
   );
+});
+
+test("sentiment service URL resolves with the manual endpoint fallback order", () => {
+  assert.equal(
+    resolveSentimentServiceUrl({
+      AI_SERVICE_URL: "https://ai.example.test",
+      NEXT_PUBLIC_API_BASE_URL: "http://localhost:9000",
+    }),
+    "https://ai.example.test",
+  );
+  assert.equal(
+    resolveSentimentServiceUrl({
+      AI_SERVICE_URL: undefined,
+      NEXT_PUBLIC_API_BASE_URL: "http://localhost:9000",
+    }),
+    "http://localhost:9000",
+  );
+  assert.equal(
+    resolveSentimentServiceUrl({
+      AI_SERVICE_URL: "   ",
+      NEXT_PUBLIC_API_BASE_URL: "https://fallback.example.test",
+    }),
+    "https://fallback.example.test",
+  );
+  assert.equal(resolveSentimentServiceUrl({}), DEFAULT_SENTIMENT_SERVICE_URL);
+  assert.equal(DEFAULT_SENTIMENT_SERVICE_URL, "http://127.0.0.1:8000");
+  assert.equal(DEFAULT_SENTIMENT_TIMEOUT_MS, 15000);
+});
+
+test("an unsafe resolved sentiment URL is still rejected before fetch", async () => {
+  let calls = 0;
+  const result = await analyzeSentimentInternally({
+    serviceUrl: resolveSentimentServiceUrl({
+      AI_SERVICE_URL: "http://10.0.0.5:8000",
+    }),
+    secret: "test-only-secret",
+    text: "ulasan",
+    fetchImpl: async () => {
+      calls += 1;
+      throw new Error("fetch must not run for an unsafe target");
+    },
+  });
+
+  assert.deepEqual(result, { status: "fallback", reason: "unsafe_service_url" });
+  assert.equal(calls, 0);
 });
 
 test("accepts only local HTTP loopback targets", () => {
@@ -265,6 +329,61 @@ test("canonical FastAPI sentiment responses are analyzed without neutral fallbac
       fallbackByReason: {},
     });
   }
+});
+
+test("canonical sentiment is persisted and fallback never becomes an AI success", async () => {
+  const analyzed = await analyzeSentimentInternally({
+    serviceUrl: "http://localhost:8000",
+    secret: "test-only-secret",
+    text: "bagus",
+    fetchImpl: async () => new Response(JSON.stringify({ sentiment: "negative" }), { status: 200 }),
+  });
+  assert.deepEqual(analyzed, { status: "analyzed", sentiment: "negative" });
+  assert.equal(sentimentForReviewPersistence(analyzed), "negative");
+
+  const fallback = await analyzeSentimentInternally({
+    serviceUrl: "http://localhost:8000",
+    secret: "test-only-secret",
+    text: "bagus",
+    fetchImpl: async () => new Response(JSON.stringify({ detail: "unavailable" }), { status: 503 }),
+  });
+  assert.deepEqual(fallback, {
+    status: "fallback",
+    reason: "service_rejected",
+    upstreamStatus: 503,
+  });
+  assert.equal(sentimentForReviewPersistence(fallback), null);
+
+  const summary = createSentimentAnalysisSummary();
+  recordSentimentAnalysisOutcome(summary, analyzed);
+  recordSentimentAnalysisOutcome(summary, fallback);
+  assert.deepEqual(summary, {
+    analyzedByAi: 1,
+    fallbackNeutral: 1,
+    fallbackByReason: { service_rejected: 1 },
+  });
+});
+
+test("timeout is handled as a recorded fallback reason, not an AI success", async () => {
+  const result = await analyzeSentimentInternally({
+    serviceUrl: "https://ai.example.test",
+    secret: "test-only-secret",
+    text: "ulasan",
+    timeoutMs: 25,
+    fetchImpl: async () => {
+      throw new DOMException("sentiment timeout", "TimeoutError");
+    },
+  });
+
+  assert.deepEqual(result, { status: "fallback", reason: "timeout" });
+  assert.equal(sentimentForReviewPersistence(result), null);
+  const summary = createSentimentAnalysisSummary();
+  recordSentimentAnalysisOutcome(summary, result);
+  assert.deepEqual(summary, {
+    analyzedByAi: 0,
+    fallbackNeutral: 1,
+    fallbackByReason: { timeout: 1 },
+  });
 });
 
 test("empty, malformed, and unsupported sentiment responses become fallback", async () => {

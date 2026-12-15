@@ -3,11 +3,13 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  DEFAULT_PRODUCT_NAME,
   isValidSalesQuantity,
   MAX_CSV_RECORDS,
   MAX_DATABASE_INT,
   findDuplicateSalesRowIndexes,
   readExternalProductKey,
+  readProductName,
 } from "../../lib/sales-upload-validation.mjs";
 
 const uploadRouteSource = readFileSync(
@@ -127,6 +129,34 @@ test("a row without an external key has a caller-provided row identity", () => {
   const normalized = { sku: "  SKU-9 " };
   assert.equal(readExternalProductKey(normalized), "SKU-9");
   assert.equal(readExternalProductKey({}), null);
+});
+
+test("REVIEW CSV contract maps product and productId without changing SALES parsing", () => {
+  const normalized = {
+    product: "  Kopi Arabika  ",
+    productid: "  SKU-123  ",
+    date: "2026-12-01",
+    reviewtext: "Enak",
+    rating: "5",
+  };
+  assert.equal(readProductName(normalized), "Kopi Arabika");
+  assert.equal(readExternalProductKey(normalized), "SKU-123");
+  assert.equal(readProductName({ productname: "Teh Herbal" }), "Teh Herbal");
+  assert.equal(readProductName({ product_name: "Madu Hutan" }), "Madu Hutan");
+  assert.equal(readProductName({}), DEFAULT_PRODUCT_NAME);
+  assert.equal(DEFAULT_PRODUCT_NAME, "Produk tanpa nama");
+
+  const salesRow = {
+    product: "Kopi Arabika",
+    productid: "SKU-123",
+    date: "2026-12-01",
+    quantity: "12",
+  };
+  assert.equal(readProductName(salesRow), "Kopi Arabika");
+  assert.equal(readExternalProductKey(salesRow), "SKU-123");
+  assert.equal(isValidSalesQuantity(salesRow.quantity), true);
+  assert.match(uploadRouteSource, /readProductName\(normalized\)/);
+  assert.match(uploadRouteSource, /readExternalProductKey\(normalized\)/);
 });
 
 test("sales quantities fit the signed database integer range and CSV row cap is explicit", () => {

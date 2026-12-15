@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.routes import sentiment, demand, insight, keyword, forecast_v2
+from app.routes import sentiment, demand, insight, keyword, forecast_v2, health
 from app.utils import db as app_db
 from app.workers.notification_outbox_dispatcher import (
     DispatcherConfig,
@@ -66,6 +66,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(health.router)
 app.include_router(sentiment.router)
 app.include_router(demand.router)
 app.include_router(insight.router)

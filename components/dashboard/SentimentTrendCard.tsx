@@ -88,7 +88,7 @@ export default function SentimentTrendCard({
             </div>
           </div>
           <p className="text-xs text-muted mt-1">
-            Periode awal vs periode akhir
+            Periode awal vs periode akhir (seluruh ulasan valid)
           </p>
         </div>
         <span

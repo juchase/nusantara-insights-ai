@@ -1,5 +1,7 @@
 from datetime import date, datetime, timezone
 
+from psycopg2.errors import InsufficientPrivilege
+
 from app.services.forecasting_v2 import saved_forecast_context as service
 
 
@@ -28,8 +30,10 @@ class FakeDB:
             FakeResult(first=selection),
             FakeResult(rows=history),
         ]
+        self.queries = []
 
-    def execute(self, *_args, **_kwargs):
+    def execute(self, statement, *_args, **_kwargs):
+        self.queries.append(str(statement))
         return self.results.pop(0)
 
 
@@ -51,6 +55,8 @@ def test_saved_context_uses_persisted_predictions_without_running_forecast(monke
 
     result = service.load_saved_forecast_context(db, "product-1", "D")
 
+    assert any('FROM "Prediction"' in query for query in db.queries)
+    assert any('FROM "ForecastModelSelection"' in query for query in db.queries)
     assert result["freq"] == "D"
     assert result["model_used"] == "sma"
     assert result["strategy"] == "static_registry"
@@ -267,3 +273,18 @@ def test_saved_context_preserves_empty_forecast_error():
         assert "belum tersedia" in str(exc)
     else:
         raise AssertionError("An empty saved forecast must remain unavailable")
+
+
+def test_saved_context_surfaces_prediction_permission_error_clearly():
+    class PermissionDeniedDB:
+        def execute(self, statement, *_args, **_kwargs):
+            if 'FROM "Prediction"' in str(statement):
+                raise InsufficientPrivilege("permission denied for table Prediction")
+            raise AssertionError("unexpected query after denied Prediction read")
+
+    try:
+        service.load_saved_forecast_context(PermissionDeniedDB(), "product-1", "D")
+    except InsufficientPrivilege as exc:
+        assert "permission denied for table Prediction" in str(exc)
+    else:
+        raise AssertionError("Prediction permission errors must not be swallowed")

@@ -1,5 +1,6 @@
 "use client";
 
+import { useSession } from "next-auth/react";
 import { useState, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,6 +25,8 @@ export default function UploadPage() {
   const [dragging, setDragging] = useState(false);
   const [uploadStatusMessage, setUploadStatusMessage] = useState("");
   const [completedAttemptKey, setCompletedAttemptKey] = useState("");
+  const { data: session, status: sessionStatus } = useSession();
+const userId = session?.user?.id;
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
@@ -64,7 +67,12 @@ export default function UploadPage() {
   const handleUpload = async () => {
     if (!file) return;
 
-    const attemptKey = `${datasetType}:${file.name}:${file.size}:${file.lastModified}`;
+    if (sessionStatus !== "authenticated" || !userId) {
+      setErrorMessage("Session pengguna belum tersedia. Silakan login kembali.");
+      return;
+    }
+
+    const attemptKey = `${userId}:${datasetType}:${file.name}:${file.size}:${file.lastModified}`;
     const storageKey = `mf02-upload-attempt:${attemptKey}`;
 
     setLoading(true);
@@ -360,7 +368,7 @@ export default function UploadPage() {
         {/* Tombol Eksekusi Upload */}
         <Button
           onClick={handleUpload}
-          disabled={loading || !file}
+          disabled={loading || sessionStatus !== "authenticated" || !userId}
           className="w-full h-11 bg-primary hover:bg-primary/80 text-background font-bold text-xs rounded-xl shadow-lg shadow-primary/20 transition-all focus:outline-none focus:ring-4 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-50 mt-2"
         >
           {loading ? (

@@ -3,10 +3,10 @@
 BEGIN;
 
 ALTER TABLE "DatasetProcessingStageAttempt"
-  ADD COLUMN "actualModelUsed" VARCHAR(100),
-  ADD COLUMN "fallbackOccurred" BOOLEAN,
-  ADD COLUMN "fallbackReasonCode" VARCHAR(100),
-  ADD COLUMN "actualEffectiveParameters" JSONB;
+  ADD COLUMN IF NOT EXISTS "actualModelUsed" VARCHAR(100),
+  ADD COLUMN IF NOT EXISTS "fallbackOccurred" BOOLEAN,
+  ADD COLUMN IF NOT EXISTS "fallbackReasonCode" VARCHAR(100),
+  ADD COLUMN IF NOT EXISTS "actualEffectiveParameters" JSONB;
 
 COMMIT;
 

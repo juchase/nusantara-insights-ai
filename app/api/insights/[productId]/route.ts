@@ -4,8 +4,10 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "../../auth/[...nextauth]/route";
 import { resolveInsightReviewProduct } from "@/lib/insight-mapping-provenance.mjs";
 import { requestInternalService } from "@/lib/internal-api-client.mjs";
+import { resolveSentimentServiceUrl } from "@/lib/internal-sentiment-client.mjs";
 import { isCanonicalSentiment, summarizeSentiments } from "@/lib/sentiment-aggregation.mjs";
 import { buildInsightSentimentView } from "@/lib/insight-sentiment-view.mjs";
+import { deriveInsightGrowthMetrics } from "@/lib/forecast-chart-metrics.mjs";
 import {
   InsightGenerationRequestError,
   normalizeInsightGenerationRequest,
@@ -224,15 +226,10 @@ export async function GET(
       max: Math.max(...predictions.map((item) => item.predictedSales)),
     } : null;
 
-    const rawGrowth = Number(insight.demandGrowthPct ?? 0);
-    const averageForecast = forecastSummary?.avg ?? 0;
-    const lowVolume = averageForecast < 10 && Math.abs(rawGrowth) > 50;
-    let growthPercentage = rawGrowth;
-    let forecastTrend = insight.demandTrend ?? "stable";
-    if (lowVolume) {
-      growthPercentage = 0;
-      forecastTrend = rawGrowth > 0 ? "up" : rawGrowth < 0 ? "down" : "stable";
-    }
+    const { growthPercentage, forecastTrend } = deriveInsightGrowthMetrics(
+      insight.demandGrowthPct,
+      forecastSummary?.avg ?? 0,
+    );
 
     // Nilai 0 adalah confidence valid; hanya null berarti belum tersedia.
     const confidence = insight.confidence == null ? null : Number(insight.confidence);
@@ -360,7 +357,7 @@ export async function POST(
     return NextResponse.json({ error: "Request Insight tidak valid", category: "INVALID_REQUEST" }, { status: 400 });
   }
 
-  const aiServiceUrl = process.env.AI_SERVICE_URL;
+  const aiServiceUrl = resolveSentimentServiceUrl(process.env);
 
   try {
     const requestResult = await requestInternalService({

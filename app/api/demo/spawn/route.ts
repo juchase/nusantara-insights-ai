@@ -1,9 +1,10 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { Product } from "@prisma/client";
 import { requestInternalService } from "@/lib/internal-api-client.mjs";
+import { resolveSentimentServiceUrl } from "@/lib/internal-sentiment-client.mjs";
 import { lockKeywordSummaryProducts } from "@/lib/keyword-summary-lock.mjs";
 import {
   assertDemoCapacity,
@@ -23,6 +24,9 @@ const REVIEW_FIXTURE = [
   ["Harga cukup mahal, tapi kualitas oke.", 4, "positive", "2025-10-15"],
 ] as const;
 const SALES_FIXTURE = [4, 6, 3, 8, 5, 7, 2, 9, 4, 6] as const;
+const DEMO_FORECAST_TIMEOUT_MS = 120_000;
+const DEMO_INSIGHT_TIMEOUT_MS = 120_000;
+const DEMO_KEYWORD_REBUILD_TIMEOUT_MS = 120_000;
 
 export async function POST() {
   const now = new Date();
@@ -88,48 +92,84 @@ export async function POST() {
       });
     });
 
-    const aiServiceUrl = process.env.AI_SERVICE_URL;
     const internalSecret = process.env.INTERNAL_API_SECRET;
     if (salesProduct && internalSecret) {
-      const requests: Promise<void>[] = [];
-      const sendInternalPost = async (path: string, options: { headers?: HeadersInit; body?: BodyInit } = {}) => {
-        const request = await requestInternalService({
-          serviceUrl: aiServiceUrl,
-          secret: internalSecret,
-          path,
-          method: "POST",
-          headers: options.headers,
-          body: options.body,
-          timeoutMs: 5000,
-        });
-        if (!request.ok || !request.response.ok) {
-          throw new Error(request.ok ? `upstream_${request.response.status}` : request.category);
-        }
-      };
+      const aiServiceUrl = resolveSentimentServiceUrl(process.env);
+      const salesProductId = salesProduct.id;
+      const reviewProductIdForWarmup = reviewProductId;
+      try {
+        after(async () => {
+          try {
+            const sendInternalPost = async (
+              path: string,
+              timeoutMs: number,
+              options: { headers?: HeadersInit; body?: BodyInit } = {},
+            ) => {
+              const request = await requestInternalService({
+                serviceUrl: aiServiceUrl,
+                secret: internalSecret,
+                path,
+                method: "POST",
+                headers: options.headers,
+                body: options.body,
+                timeoutMs,
+              });
+              if (!request.ok || !request.response.ok) {
+                throw new Error(
+                  request.ok
+                    ? `upstream_${request.response.status}`
+                    : request.category,
+                );
+              }
+            };
 
-      for (const frequency of ["D", "W"] as const) {
-        requests.push(sendInternalPost(
-          `/forecast/v2/${encodeURIComponent(salesProduct.id)}?frequency=${frequency}`,
-          {},
-        ));
+            const forecastDaily = sendInternalPost(
+              `/forecast/v2/${encodeURIComponent(salesProductId)}?frequency=D`,
+              DEMO_FORECAST_TIMEOUT_MS,
+            );
+            const forecastWeekly = sendInternalPost(
+              `/forecast/v2/${encodeURIComponent(salesProductId)}?frequency=W`,
+              DEMO_FORECAST_TIMEOUT_MS,
+            );
+            const insightDaily = forecastDaily.then(
+              () =>
+                sendInternalPost(
+                  `/generate-insight/${encodeURIComponent(salesProductId)}`,
+                  DEMO_INSIGHT_TIMEOUT_MS,
+                  {
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ frequency: "D" }),
+                  },
+                ),
+              () => undefined,
+            );
+            const keywordRebuild = reviewProductIdForWarmup
+              ? sendInternalPost(
+                  `/rebuild-keywords/${encodeURIComponent(reviewProductIdForWarmup)}`,
+                  DEMO_KEYWORD_REBUILD_TIMEOUT_MS,
+                )
+              : Promise.resolve();
+
+            const results = await Promise.allSettled([
+              forecastDaily,
+              forecastWeekly,
+              insightDaily,
+              keywordRebuild,
+            ]);
+            const failed = results.filter(
+              (result) => result.status === "rejected",
+            ).length;
+            if (failed) {
+              console.warn(`Demo AI initialization failures: ${failed}`);
+            }
+          } catch {
+            console.warn("Demo AI initialization failed");
+          }
+        });
+      } catch {
+        console.warn("Demo AI warmup not scheduled: after_scheduling_failed");
       }
-      requests.push(sendInternalPost(
-        `/generate-insight/${encodeURIComponent(salesProduct.id)}`,
-        {
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ frequency: "D" }),
-        },
-      ));
-      if (reviewProductId) {
-        requests.push(sendInternalPost(
-          `/rebuild-keywords/${encodeURIComponent(reviewProductId)}`,
-          {},
-        ));
-      }
-      const results = await Promise.allSettled(requests);
-      const failed = results.filter((result) => result.status === "rejected").length;
-      if (failed) console.warn(`Demo AI initialization failures: ${failed}`);
-    } else if (!aiServiceUrl || !internalSecret) {
+    } else if (!internalSecret) {
       console.warn("Demo AI initialization skipped: internal service configuration unavailable");
     }
 

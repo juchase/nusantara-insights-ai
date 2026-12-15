@@ -1,15 +1,25 @@
+import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../auth/[...nextauth]/route";
 
+function secretsMatch(
+  suppliedSecret: string | null,
+  internalSecret: string | undefined,
+): boolean {
+  if (!suppliedSecret || !internalSecret) return false;
+  const supplied = Buffer.from(suppliedSecret, "utf8");
+  const expected = Buffer.from(internalSecret, "utf8");
+  if (supplied.length !== expected.length) return false;
+  return timingSafeEqual(supplied, expected);
+}
+
 export async function POST(req: NextRequest) {
   try {
     const internalSecret = process.env.INTERNAL_API_SECRET;
     const suppliedSecret = req.headers.get("x-internal-api-secret");
-    const isTrustedInternalCall = Boolean(
-      internalSecret && suppliedSecret && suppliedSecret === internalSecret,
-    );
+    const isTrustedInternalCall = secretsMatch(suppliedSecret, internalSecret);
 
     let authenticatedUserId: string | undefined;
     if (!isTrustedInternalCall) {

@@ -64,7 +64,9 @@ from app.tests.mf02_test_target import EXPECTED, normalize_database_url
 
 raw_url = ("postgresql://{}:placeholder@{}:{}/{}?schema=public"
            .format(EXPECTED["role"], EXPECTED["host"], EXPECTED["port"], EXPECTED["database"]))
-os.environ["DATABASE_URL"] = normalize_database_url(raw_url)
+normalized_url = normalize_database_url(raw_url)
+os.environ["DATABASE_URL"] = normalized_url
+os.environ["AI_DATABASE_URL"] = normalized_url
 
 # Importing app.utils.db creates a lazy SQLAlchemy Engine; no connection is opened.
 from app.utils import db

@@ -3,8 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/app/api/auth/[...nextauth]/route";
 import { prisma } from "@/lib/prisma";
 import { requestInternalService } from "@/lib/internal-api-client.mjs";
-
-const AI_SERVICE_URL = process.env.AI_SERVICE_URL;
+import { resolveSentimentServiceUrl } from "@/lib/internal-sentiment-client.mjs";
 
 export async function POST(request: NextRequest, context: { params: Promise<{ productid: string }> }) {
   const session = await getServerSession(authOptions);
@@ -29,7 +28,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ pr
 
   try {
     const requestResult = await requestInternalService({
-      serviceUrl: AI_SERVICE_URL,
+      serviceUrl: resolveSentimentServiceUrl(process.env),
       secret: internalSecret,
       path: `/forecast/v2/${encodeURIComponent(productId)}?frequency=${frequency}`,
       timeoutMs: 120000,

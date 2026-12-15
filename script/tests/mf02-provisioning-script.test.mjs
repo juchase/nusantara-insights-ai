@@ -58,9 +58,9 @@ test("final SQL assertions validate effective privilege boundaries without touch
   const aclAssertion = source.indexOf("IF NOT has_function_privilege('nusantara_mf02_test', 'public.mf02_lock_insight_inputs(jsonb)', 'EXECUTE')");
   assert.ok(aclDiagnostic >= 0 && aclAssertion > aclDiagnostic,
     "the actual ACL and each assertion input are logged before the fail-closed ACL gate");
-  assert.match(source, /x\.grantee = 0 AND x\.privilege_type = 'EXECUTE'/);
+  assert.match(source, /x\.grantee = 0\s+AND x\.privilege_type = 'EXECUTE'/);
   assert.match(source, /x\.grantee = \(SELECT oid FROM pg_roles WHERE rolname = 'nusantara_mf02_test'\)/);
-  assert.match(source, /runtime role has database privilege outside the target/);
+  assert.match(source, /runtime role has explicit database privilege outside the target/);
   assert.match(source, /public\.mf02_lock_insight_inputs\(jsonb\)/);
   assert.match(source, /approved source lock function definition is invalid/);
   assert.match(source, /pg_get_userbyid\(x\.grantor\) IS DISTINCT FROM 'nusantara_mf02_lock_owner'/);
@@ -85,6 +85,48 @@ test("final SQL assertions validate effective privilege boundaries without touch
   assert.doesNotMatch(workflow, /persistence_provisioning_poc|mf02-insight-persistence-poc|provision-mf02-insight-persistence-poc/i,
     "the obsolete second-owner POC path must not remain runnable in CI");
   assert.match(source, /REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public\.\"Insight\" FROM nusantara_mf02_test/);
+});
+
+test("runtime Forecasting V2 has exact minimum saved-forecast privileges", () => {
+  assert.match(
+    source,
+    /GRANT SELECT, INSERT, DELETE ON TABLE public\."Prediction" TO nusantara_mf02_test;/,
+  );
+  assert.match(
+    source,
+    /GRANT SELECT, INSERT, UPDATE ON TABLE public\."ForecastModelSelection" TO nusantara_mf02_test;/,
+  );
+  assert.match(
+    source,
+    /GRANT USAGE ON TYPE[\s\S]*?public\."ForecastFrequency"[\s\S]*?TO nusantara_mf02_test;/,
+  );
+  assert.match(
+    source,
+    /item\.relname = 'Prediction' AND item\.privilege_name IN \('SELECT', 'INSERT', 'DELETE'\)/,
+  );
+  assert.match(
+    source,
+    /item\.relname = 'ForecastModelSelection' AND item\.privilege_name IN \('SELECT', 'INSERT', 'UPDATE'\)/,
+  );
+  assert.doesNotMatch(
+    source,
+    /GRANT\s+[^;]*\bUPDATE\b[^;]*ON TABLE[^;]*"Prediction"[^;]*TO nusantara_mf02_test/is,
+    "Prediction must not receive UPDATE",
+  );
+  assert.doesNotMatch(
+    source,
+    /GRANT\s+[^;]*\bDELETE\b[^;]*ON TABLE[^;]*"ForecastModelSelection"[^;]*TO nusantara_mf02_test/is,
+    "ForecastModelSelection must not receive DELETE",
+  );
+  assert.doesNotMatch(
+    source,
+    /GRANT\s+[^;]*\b(?:TRUNCATE|REFERENCES|TRIGGER|ALL)\b[^;]*ON TABLE[^;]*"(?:Prediction|ForecastModelSelection)"[^;]*TO nusantara_mf02_test/is,
+  );
+  assert.doesNotMatch(
+    source,
+    /GRANT\s+[^;]*ON TABLE[^;]*"ForecastGeneration"[^;]*TO nusantara_mf02_test/is,
+    "ForecastGeneration is not part of Forecasting V2 runtime access",
+  );
 });
 
 test("Insight lifecycle helpers are narrowly scoped SECURITY DEFINER functions", () => {

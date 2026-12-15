@@ -19,8 +19,9 @@ const types = [
   "DatasetType", "DatasetStatus", "DatasetUploadRunStatus", "DatasetProcessingStageType",
   "DatasetProcessingStageStatus", "DownstreamAttemptKind", "DownstreamAttemptStatus",
   "InsightScope", "ProductMappingStatus", "NotificationOutboxEventType", "NotificationOutboxStatus",
+  "ForecastFrequency",
 ];
-const publicTypes = [...types, "ForecastFrequency"];
+const publicTypes = [...types];
 const updateColumns = {
   DatasetProcessingStage: ["status", "attemptCount", "retryCycle", "workerToken", "leaseExpiresAt", "heartbeatAt", "startedAt", "completedAt", "nextAttemptAt", "errorCategory", "updatedAt"],
   DatasetProcessingStageAttempt: ["status", "terminal", "finishedAt", "errorCategory"],
@@ -314,6 +315,67 @@ test("complete worker target privilege snapshot passes through catalog adapter",
     "ACL inventory excludes array types whose ACLs are controlled by the element");
   assert.match(seen.find(({ name }) => name === "migrationFunctionDefaults").sql, /defaclobjtype\s*=\s*'f'/);
   assert.match(seen.find(({ name }) => name === "functions").sql, /x\.grantee\s*=\s*0[\s\S]*?PUBLIC|public_execute/);
+});
+
+test("runtime Forecasting V2 privileges are exact least-privilege writes and ForecastFrequency USAGE", async (t) => {
+  const approvedTablePrivileges = {
+    Prediction: new Set(["SELECT", "INSERT", "DELETE"]),
+    ForecastModelSelection: new Set(["SELECT", "INSERT", "UPDATE"]),
+  };
+  const approvedColumnPrivileges = {
+    Prediction: new Set(["SELECT", "INSERT"]),
+    ForecastModelSelection: new Set(["SELECT", "INSERT", "UPDATE"]),
+  };
+  function addForecastPrivileges(snapshot) {
+    for (const [table_name, allowedTable] of Object.entries(approvedTablePrivileges)) {
+      for (const privilege_name of tablePrivileges) {
+        snapshot.relations.push({
+          table_name, relation_kind: "r", owner_name: "juchase",
+          row_security_enabled: false, row_security_forced: false,
+          privilege_name, allowed: allowedTable.has(privilege_name),
+        });
+      }
+      for (const privilege_name of columnPrivileges) {
+        snapshot.columns.push({
+          table_name, column_name: "id", privilege_name,
+          allowed: approvedColumnPrivileges[table_name].has(privilege_name),
+        });
+      }
+    }
+    return snapshot;
+  }
+
+  await t.test("approved Prediction and ForecastModelSelection privileges pass", async () => {
+    const snapshot = addForecastPrivileges(makeSnapshot());
+    assert.equal((await verifyWorkerDatabasePreflight(fakeAdapter(snapshot), target)).status, "PASS");
+  });
+
+  await t.test("UPDATE on Prediction is rejected", () => {
+    const snapshot = addForecastPrivileges(makeSnapshot());
+    snapshot.relations.find((row) =>
+      row.table_name === "Prediction" && row.privilege_name === "UPDATE").allowed = true;
+    return rejected(snapshot, /unexpected effective table privilege: Prediction\.UPDATE/);
+  });
+
+  await t.test("DELETE on ForecastModelSelection is rejected", () => {
+    const snapshot = addForecastPrivileges(makeSnapshot());
+    snapshot.relations.find((row) =>
+      row.table_name === "ForecastModelSelection" && row.privilege_name === "DELETE").allowed = true;
+    return rejected(snapshot, /unexpected effective table privilege: ForecastModelSelection\.DELETE/);
+  });
+
+  await t.test("TRUNCATE on Prediction is rejected", () => {
+    const snapshot = addForecastPrivileges(makeSnapshot());
+    snapshot.relations.find((row) =>
+      row.table_name === "Prediction" && row.privilege_name === "TRUNCATE").allowed = true;
+    return rejected(snapshot, /unexpected effective table privilege: Prediction\.TRUNCATE/);
+  });
+
+  await t.test("missing ForecastFrequency USAGE fails closed", () => {
+    const snapshot = addForecastPrivileges(makeSnapshot());
+    snapshot.types.find((row) => row.type_name === "ForecastFrequency").can_use = false;
+    return rejected(snapshot, /required enum\/type USAGE is missing: ForecastFrequency/);
+  });
 });
 
 test("runtime ProductMappingStatus USAGE is explicitly allowed", async (t) => {
