@@ -70,7 +70,7 @@ def _create_historical_prediction_shape(
         elif index_drift == "include":
             include_clause = ' INCLUDE ("id")'
         connection.exec_driver_sql(
-            f'CREATE INDEX "{schema}"."Prediction_productId_freq_predictionDate_idx" '
+            'CREATE INDEX "Prediction_productId_freq_predictionDate_idx" '
             f'ON "{schema}"."Prediction" ({index_columns}){include_clause}'
         )
         if enum_drift:
