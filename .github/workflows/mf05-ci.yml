@@ -92,6 +92,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cluster_name=mf05_ci
           diagnose_startup_failure() {
             echo "::error::PostgreSQL 18 mf05_ci failed to start on loopback port 5433; collecting sanitized service diagnostics."
             sudo pg_lsclusters || true
@@ -121,7 +122,7 @@ jobs:
             diagnose_startup_failure
             exit "$cluster_status"
           fi
-          if sudo pg_conftool 18 mf05_ci set listen_addresses "'127.0.0.1'"; then
+          if sudo pg_conftool 18 "$cluster_name" set listen_addresses 127.0.0.1; then
             :
           else
             config_status=$?
@@ -135,6 +136,15 @@ jobs:
             diagnose_startup_failure
             exit "$config_status"
           fi
+          listen_addresses=$(sudo pg_conftool --short 18 "$cluster_name" show listen_addresses)
+          port=$(sudo pg_conftool --short 18 "$cluster_name" show port)
+
+          echo "listen_addresses=$listen_addresses"
+          echo "port=$port"
+
+          [[ "$listen_addresses" == "127.0.0.1" ]]
+          [[ "$port" == "5433" ]]
+
           if sudo pg_ctlcluster 18 mf05_ci start; then
             :
           else
@@ -300,6 +310,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cluster_name=mf04_ci
           diagnose_startup_failure() {
             echo "::error::PostgreSQL 18 mf04_ci failed to start on loopback port 5433; collecting sanitized service diagnostics."
             sudo pg_lsclusters || true
@@ -329,7 +340,7 @@ jobs:
             diagnose_startup_failure
             exit "$cluster_status"
           fi
-          if sudo pg_conftool 18 mf04_ci set listen_addresses "'127.0.0.1'"; then
+          if sudo pg_conftool 18 "$cluster_name" set listen_addresses 127.0.0.1; then
             :
           else
             config_status=$?
@@ -343,6 +354,15 @@ jobs:
             diagnose_startup_failure
             exit "$config_status"
           fi
+          listen_addresses=$(sudo pg_conftool --short 18 "$cluster_name" show listen_addresses)
+          port=$(sudo pg_conftool --short 18 "$cluster_name" show port)
+
+          echo "listen_addresses=$listen_addresses"
+          echo "port=$port"
+
+          [[ "$listen_addresses" == "127.0.0.1" ]]
+          [[ "$port" == "5433" ]]
+
           if sudo pg_ctlcluster 18 mf04_ci start; then
             :
           else
