@@ -138,11 +138,11 @@ jobs:
             diagnose_startup_failure
             exit "$config_status"
           fi
-          listen_value=$(sudo awk -F= '/^[[:space:]]*listen_addresses[[:space:]]*=/{value=$2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
-          port_value=$(sudo awk -F= '/^[[:space:]]*port[[:space:]]*=/{value=$2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
+          listen_value=$(sudo awk -F= '/^[[:space:]]*listen_addresses[[:space:]]*=/{value=$2; sub(/#.*$/, "", value); gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
+          port_value=$(sudo awk -F= '/^[[:space:]]*port[[:space:]]*=/{value=$2; sub(/#.*$/, "", value); gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
 
-          echo "listen_addresses=$listen_value"
-          echo "port=$port_value"
+          echo "Parsed listen_addresses=[$listen_value]"
+          echo "Parsed port=[$port_value]"
 
           [[ "$listen_value" == "'127.0.0.1'" ]]
           [[ "$port_value" == "5433" ]]
@@ -358,11 +358,11 @@ jobs:
             diagnose_startup_failure
             exit "$config_status"
           fi
-          listen_value=$(sudo awk -F= '/^[[:space:]]*listen_addresses[[:space:]]*=/{value=$2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
-          port_value=$(sudo awk -F= '/^[[:space:]]*port[[:space:]]*=/{value=$2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
+          listen_value=$(sudo awk -F= '/^[[:space:]]*listen_addresses[[:space:]]*=/{value=$2; sub(/#.*$/, "", value); gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
+          port_value=$(sudo awk -F= '/^[[:space:]]*port[[:space:]]*=/{value=$2; sub(/#.*$/, "", value); gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
 
-          echo "listen_addresses=$listen_value"
-          echo "port=$port_value"
+          echo "Parsed listen_addresses=[$listen_value]"
+          echo "Parsed port=[$port_value]"
 
           [[ "$listen_value" == "'127.0.0.1'" ]]
           [[ "$port_value" == "5433" ]]
