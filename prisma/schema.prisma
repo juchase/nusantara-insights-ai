@@ -518,12 +518,12 @@ model Sales {
 model Prediction {
   id             String   @id @default(uuid())
   productId      String
-  predictedSales Int
+  predictedSales Float
   predictionDate DateTime
   modelVersion   String?
 
-  upperBound Int?
-  lowerBound Int?
+  upperBound Float?
+  lowerBound Float?
 
   freq      ForecastFrequency @default(D)
   createdAt DateTime @default(now())

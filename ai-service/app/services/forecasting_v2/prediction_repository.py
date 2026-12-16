@@ -253,9 +253,9 @@ def save_predictions(
             "id": str(uuid4()),
             "product_id": product_id,
             "pred_date": forecast_date,
-            "pred_value": int(round(value)),
-            "pred_upper": int(round(upper_value)),
-            "pred_lower": int(round(lower_value)),
+            "pred_value": float(value),
+            "pred_upper": float(upper_value),
+            "pred_lower": float(lower_value),
             "model_version": model_version,
             "frequency": frequency,
         })

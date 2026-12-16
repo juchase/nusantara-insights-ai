@@ -221,9 +221,9 @@ def _save_forecast(forecast_future: pd.DataFrame, db, product_id: str, model_ver
         """), {
             "product_id": product_id,
             "pred_date": row["ds"].date(),
-            "pred_value": int(round(row["yhat"])),
-            "pred_upper": int(round(row["yhat_upper"])),
-            "pred_lower": int(round(row["yhat_lower"])),
+            "pred_value": float(row["yhat"]),
+            "pred_upper": float(row["yhat_upper"]),
+            "pred_lower": float(row["yhat_lower"]),
             "model_version": model_version,
             "frequency": freq,
         })
@@ -473,9 +473,9 @@ def predict_and_save(product_id: str):
                 """), {
                     "product_id": product_id,
                     "pred_date": row["ds"].date(),
-                    "pred_value": int(round(row["yhat"])),
-                    "pred_upper": int(round(row["yhat_upper"])),
-                    "pred_lower": int(round(row["yhat_lower"])),
+                    "pred_value": float(row["yhat"]),
+                    "pred_upper": float(row["yhat_upper"]),
+                    "pred_lower": float(row["yhat_lower"]),
                     "model_version": "prophet",
                     "frequency": "D",
                 })
@@ -601,9 +601,9 @@ def _forecast_weekly_fallback(db, product_id: str, df_daily: pd.DataFrame):
         """), {
             "product_id": product_id,
             "pred_date": row["ds"].date(),
-            "pred_value": int(round(row["yhat"])),
-            "pred_upper": int(round(row["yhat_upper"])),
-            "pred_lower": int(round(row["yhat_lower"])),
+            "pred_value": float(row["yhat"]),
+            "pred_upper": float(row["yhat_upper"]),
+            "pred_lower": float(row["yhat_lower"]),
             "model_version": "prophet",
             "frequency": "W",
         })

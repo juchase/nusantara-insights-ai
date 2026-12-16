@@ -1,4 +1,6 @@
 
+from datetime import date
+
 import pandas as pd
 import pytest
 
@@ -6,7 +8,23 @@ from app.services.forecasting_v2.prediction_repository import (
     prepare_daily_history,
     aggregate_weekly_history,
     build_forecast_dates,
+    save_predictions,
 )
+
+
+class RecordingDb:
+    def __init__(self):
+        self.calls = []
+
+    def execute(self, statement, parameters=None):
+        self.calls.append((str(statement), parameters))
+
+
+def _inserted_records(db):
+    assert len(db.calls) == 2
+    insert_sql, records = db.calls[1]
+    assert 'INSERT INTO "Prediction"' in insert_sql
+    return records
 
 
 def test_daily_history_fills_missing_dates():
@@ -110,3 +128,53 @@ def test_invalid_frequency_is_rejected():
             frequency="M",
             horizon=4,
         )
+
+
+@pytest.mark.parametrize(
+    ("frequency", "prediction_date"),
+    [
+        ("D", date(2024, 1, 4)),
+        ("W", date(2024, 1, 8)),
+    ],
+)
+def test_save_predictions_preserves_decimal_values(frequency, prediction_date):
+    db = RecordingDb()
+
+    inserted = save_predictions(
+        db=db,
+        product_id="product-1",
+        forecast_dates=[prediction_date],
+        forecast_values=[12.345678],
+        upper_bounds=[15.678901],
+        lower_bounds=[9.012345],
+        model_version=f"forecasting_v2:{frequency}:naive",
+        frequency=frequency,
+    )
+
+    assert inserted == 1
+    record = _inserted_records(db)[0]
+    assert record["frequency"] == frequency
+    assert record["pred_value"] == 12.345678
+    assert record["pred_upper"] == 15.678901
+    assert record["pred_lower"] == 9.012345
+
+
+def test_save_predictions_regression_fraction_is_not_rounded_to_zero():
+    db = RecordingDb()
+
+    save_predictions(
+        db=db,
+        product_id="product-1",
+        forecast_dates=[date(2024, 1, 4)],
+        forecast_values=[0.392857],
+        upper_bounds=[0.592857],
+        lower_bounds=[0.192857],
+        model_version="forecasting_v2:D:naive",
+        frequency="D",
+    )
+
+    record = _inserted_records(db)[0]
+    assert record["pred_value"] == 0.392857
+    assert record["pred_value"] != 0
+    assert record["pred_upper"] == 0.592857
+    assert record["pred_lower"] == 0.192857

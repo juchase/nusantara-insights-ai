@@ -15,7 +15,7 @@ def insert_prediction(
     product_id: str,
     frequency: str,
     prediction_date: date,
-    predicted_sales: int,
+    predicted_sales: int | float,
 ) -> None:
     db_session.execute(
         text("""
@@ -138,6 +138,56 @@ def test_save_predictions_to_postgres(
         row[1] == "forecasting_v2:D:naive"
         for row in rows
     )
+
+
+def test_save_predictions_preserves_decimal_precision_for_daily_and_weekly(
+    db_session,
+    test_product,
+):
+    product_id = test_product
+    cases = [
+        ("D", date(2024, 3, 1), 0.392857, 0.592857, 0.192857),
+        ("W", date(2024, 3, 4), 12.345678, 15.678901, 9.012345),
+    ]
+
+    for frequency, prediction_date, predicted, upper, lower in cases:
+        inserted = save_predictions(
+            db=db_session,
+            product_id=product_id,
+            forecast_dates=[prediction_date],
+            forecast_values=[predicted],
+            upper_bounds=[upper],
+            lower_bounds=[lower],
+            model_version=f"forecasting_v2:{frequency}:naive",
+            frequency=frequency,
+        )
+        assert inserted == 1
+
+    rows = db_session.execute(
+        text("""
+            SELECT
+                "freq",
+                "predictedSales",
+                "upperBound",
+                "lowerBound"
+            FROM "Prediction"
+            WHERE "productId" = :product_id
+            ORDER BY "freq"
+        """),
+        {"product_id": product_id},
+    ).fetchall()
+
+    assert len(rows) == 2
+    daily, weekly = rows
+    assert daily[0] == "D"
+    assert daily[1] != 0
+    assert daily[1] == 0.392857
+    assert daily[2] == 0.592857
+    assert daily[3] == 0.192857
+    assert weekly[0] == "W"
+    assert weekly[1] == 12.345678
+    assert weekly[2] == 15.678901
+    assert weekly[3] == 9.012345
 
 
 def test_save_predictions_binds_postgres_frequency_enum_for_daily_and_weekly(
