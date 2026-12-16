@@ -23,6 +23,7 @@ from app.services.insight_generation_identity import (
     LlmConfiguration,
     MappingIdentity,
     PipelineVersions,
+    ReviewIdentity,
     SavedForecastSnapshot,
     build_generation_key,
     build_insight_generation_snapshot,
@@ -119,6 +120,7 @@ def insight_context(mf05_test_engine):
         yield ids
     finally:
         with mf05_test_engine.begin() as connection:
+            connection.execute(text('DELETE FROM "NotificationOutbox" WHERE "ownerUserId"=:owner'), {"owner": ids["owner"]})
             connection.execute(text('''
                 DELETE FROM "Insight" WHERE "productId" IN (:sales_product, :review_product)
             '''), {"sales_product": ids["sales_product"], "review_product": ids["review_product"]})
@@ -174,6 +176,23 @@ def _validated_mapping(mf05_test_engine, ids):
     )
 
 
+def _review_context(mapping):
+    return ReviewIdentity(
+        review_product_id=mapping.review_product_id,
+        review_dataset_id=mapping.review_dataset_id,
+        observations=(),
+        llm_eligible=False,
+        top_keyword=None,
+        top_category=None,
+        positive_percentage=0,
+        negative_percentage=0,
+        neutral_percentage=0,
+        total_reviews=0,
+        sentiment_available=False,
+        sentiment_trend=None,
+    )
+
+
 def _snapshot(ids, *, growth=12.0, mapping=None):
     forecast = SavedForecastSnapshot(
         frequency="D",
@@ -196,6 +215,7 @@ def _snapshot(ids, *, growth=12.0, mapping=None):
         versions=PipelineVersions("aggregation-v1", "rules-v1", "prompt-v1", "output-v1", "llm-v1"),
         llm_configuration=LlmConfiguration("qwen-test", 0.2, 512, 4000, False),
         mapping=mapping,
+        review=_review_context(mapping) if mapping else None,
     )
 
 
@@ -205,7 +225,8 @@ def _record(ids, snapshot, *, insight_id=None):
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     return {
         "id": insight_id or str(uuid4()), "generation_key": key,
-        "product_id": ids["sales_product"], "scope": snapshot.scope,
+        "product_id": ids["sales_product"], "owner_user_id": ids["owner"],
+        "product_name": snapshot.product.name, "scope": snapshot.scope,
         "product_mapping_id": mapping.product_mapping_id if mapping else None,
         "mapping_version": mapping.version if mapping else None,
         "mapping_validated_at": mapping.validated_at if mapping else None,
@@ -213,11 +234,51 @@ def _record(ids, snapshot, *, insight_id=None):
         "mapping_sales_product_id": mapping.sales_product_id if mapping else None,
         "summary": "Rule summary", "executive_summary": "Executive summary",
         "insights": "[]", "recommendations": "[]", "sentiment": 0.0,
-        "issue": "unavailable", "trend": "up", "growth": 12.0, "risk": "low",
+        "sentiment_available": False, "issue": "unavailable", "trend": "up", "growth": 12.0, "risk": "low",
         "health_score": 75, "llm_used": False, "model": None, "confidence": 75.0,
         "confidence_label": "high", "confidence_message": "test", "confidence_color": "green",
         "freq": snapshot.frequency, "model_version": "naive", "created_at": now, "updated_at": now,
     }
+
+
+_DIRECT_INSIGHT_INSERT_SQL = text('''
+    INSERT INTO "Insight" (
+        id, "generationKey", "productId", "ownerUserId", scope, "productMappingId", "mappingVersion",
+        "mappingValidatedAt", "mappingReviewProductId", "mappingSalesProductId",
+        "isActive", "isStale", summary, "executiveSummary", insights, recommendations,
+        "sentimentScore", "sentimentAvailable", "dominantIssue", "demandTrend", "demandGrowthPct",
+        "riskLevel", "healthScore", "llmUsed", "llmModel", confidence,
+        "confidenceLabel", "confidenceMessage", "confidenceColor", freq,
+        "modelVersion", "createdAt", "updatedAt"
+    ) VALUES (
+        :id, :generation_key, :product_id, :owner_user_id, CAST(:scope AS "InsightScope"),
+        :product_mapping_id, :mapping_version, :mapping_validated_at,
+        :mapping_review_product_id, :mapping_sales_product_id, TRUE, FALSE,
+        :summary, :executive_summary, CAST(:insights AS jsonb),
+        CAST(:recommendations AS jsonb), :sentiment, :sentiment_available, :issue, :trend, :growth,
+        :risk, :health_score, :llm_used, :model, :confidence, :confidence_label,
+        :confidence_message, :confidence_color, CAST(:freq AS text),
+        :model_version, :created_at, :updated_at
+    )
+''')
+
+
+def _worker_error_summary(errors):
+    if not errors:
+        return "no worker exception captured yet"
+    parts = []
+    for exc in errors:
+        original = getattr(exc, "orig", None)
+        code = (
+            getattr(original, "sqlstate", None)
+            or getattr(original, "pgcode", None)
+            or getattr(exc, "code", None)
+        )
+        message = " ".join(str(exc).split())
+        if len(message) > 300:
+            message = message[:297] + "..."
+        parts.append(f"{type(exc).__name__}[{code or 'no_code'}]: {message}")
+    return " | ".join(parts)
 
 
 def _persist(repo, session, ids, snapshot, *, insight_id=None, validate=None):
@@ -276,7 +337,10 @@ def test_two_connections_same_generation_key_reuse_one_active_row(mf05_test_engi
         first_future = pool.submit(writer, "first", first_validator)
         second_future = None
         try:
-            assert first_locked.wait(timeout=5), "first worker did not reach fingerprint validation while holding context lock"
+            assert first_locked.wait(timeout=5), (
+                "first worker did not reach fingerprint validation while holding context lock; "
+                f"worker_errors={_worker_error_summary(errors)}"
+            )
             second_future = pool.submit(writer, "second")
             assert second_connected.wait(timeout=5), "second PostgreSQL connection was not established"
             assert _wait_for_advisory_blocker(mf05_test_engine, pids["second"], pids["first"]), (
@@ -288,7 +352,7 @@ def test_two_connections_same_generation_key_reuse_one_active_row(mf05_test_engi
         first_future.result(timeout=10)
         assert second_future is not None
         second_future.result(timeout=10)
-    assert errors == []
+    assert errors == [], f"worker errors: {_worker_error_summary(errors)}"
     assert len(set(pids.values())) == 2
     assert len(results) == 2
     assert results[0].insight_id == results[1].insight_id
@@ -337,7 +401,10 @@ def test_two_different_keys_same_context_serialize_and_replace(mf05_test_engine,
         first_future = pool.submit(writer, first_snapshot, first_validator)
         second_future = None
         try:
-            assert first_locked.wait(timeout=5), "first worker did not acquire the context lock"
+            assert first_locked.wait(timeout=5), (
+                "first worker did not acquire the context lock; "
+                f"worker_errors={_worker_error_summary(errors)}"
+            )
             second_future = pool.submit(writer, second_snapshot, second_validator, is_second=True)
             assert second_connected.wait(timeout=5), "second PostgreSQL connection was not established"
             assert _wait_for_advisory_blocker(mf05_test_engine, pids["second"], pids["first"]), (
@@ -349,7 +416,7 @@ def test_two_different_keys_same_context_serialize_and_replace(mf05_test_engine,
         first_future.result(timeout=10)
         assert second_future is not None
         second_future.result(timeout=10)
-    assert errors == []
+    assert errors == [], f"worker errors: {_worker_error_summary(errors)}"
     rows = _active_rows(mf05_test_engine, ids["sales_product"])
     active = [row for row in rows if row[2] and not row[3]]
     stale = [row for row in rows if not row[2] and row[3]]
@@ -383,28 +450,38 @@ def test_unique_generation_key_conflict_revalidates_and_reuses_winner(mf05_test_
     repo = SqlAlchemyInsightRepository()
     snapshot = _snapshot(ids)
     winner = _record(ids, snapshot)
-    canonical_connection = mf05_test_engine.connect().execution_options(isolation_level="REPEATABLE READ")
+    canonical_connection = mf05_test_engine.connect()
     canonical_session = Session(bind=canonical_connection, autoflush=False)
     raw_connection = mf05_test_engine.connect()
     raw_session = Session(bind=raw_connection, autoflush=False)
     validation_calls = []
+    lookup_count = [0]
+    original_load_generation_row = repo._load_generation_row
 
     def validate_fingerprint():
         validation_calls.append(True)
         return snapshot
+
+    def load_with_stale_first_lookup(db, generation_key):
+        # Simulate a concurrent winner committed between the canonical lookup
+        # and the lifecycle write. The next call must see the committed winner.
+        lookup_count[0] += 1
+        if lookup_count[0] == 1:
+            return None
+        return original_load_generation_row(db, generation_key)
+
+    repo._load_generation_row = load_with_stale_first_lookup
 
     try:
         canonical_pid = canonical_session.execute(text("SELECT pg_backend_pid()")).scalar_one()
         raw_pid = raw_session.execute(text("SELECT pg_backend_pid()")).scalar_one()
         assert canonical_pid != raw_pid, "conflict participants must use independent PostgreSQL sessions"
 
-        # Establish the canonical transaction snapshot first. The independent
-        # writer commits the same key afterward, so its row is invisible at the
-        # canonical lookup but still conflicts with the later unique INSERT.
-        raw_session.execute(repo.insert_sql, winner)
+        raw_session.execute(_DIRECT_INSIGHT_INSERT_SQL, winner)
         raw_session.commit()
         result = _persist(repo, canonical_session, ids, snapshot, validate=validate_fingerprint)
     finally:
+        repo._load_generation_row = original_load_generation_row
         if raw_session.in_transaction():
             raw_session.rollback()
         raw_session.close()
@@ -477,7 +554,7 @@ def test_mapping_revoke_wins_before_generation_revalidation(mf05_test_engine, in
                 sleep(0.01)
             assert "generator" in pids, "generator PostgreSQL connection was not established"
             assert _wait_for_blocked_query(
-                mf05_test_engine, pids["generator"], pids["revoker"], 'FROM "ProductMapping" m'
+                mf05_test_engine, pids["generator"], pids["revoker"], "mf02_lock_insight_inputs"
             ), (
                 "generator was not blocked by the revoking transaction on ProductMapping revalidation "
                 f"(waiter_pid={pids['generator']}, blocker_pid={pids['revoker']})"
@@ -504,7 +581,7 @@ def test_partial_active_context_index_rejects_direct_duplicate(mf05_test_engine,
     with mf05_test_engine.connect() as connection:
         session = Session(bind=connection, autoflush=False)
         with pytest.raises(IntegrityError):
-            session.execute(repo.insert_sql, _record(ids, second_snapshot))
+            session.execute(_DIRECT_INSIGHT_INSERT_SQL, _record(ids, second_snapshot))
             session.commit()
         session.rollback()
         session.close()
@@ -526,7 +603,7 @@ def test_mapped_partial_active_context_index_rejects_direct_duplicate(mf05_test_
     with mf05_test_engine.connect() as connection:
         session = Session(bind=connection, autoflush=False)
         with pytest.raises(IntegrityError):
-            session.execute(repo.insert_sql, _record(ids, second_snapshot))
+            session.execute(_DIRECT_INSIGHT_INSERT_SQL, _record(ids, second_snapshot))
             session.commit()
         session.rollback()
         session.close()

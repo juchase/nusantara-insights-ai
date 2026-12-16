@@ -3,9 +3,11 @@ name: MF05 CI
 on:
   pull_request:
     branches:
+      - develop
       - refactor/nusantarainsight
   push:
     branches:
+      - develop
       - refactor/nusantarainsight
   workflow_dispatch:
 
@@ -210,6 +212,7 @@ jobs:
             20261204120000_initial
             20261204121000_sql_invariants
             20261204122000_mf05_sentiment_availability
+            20261204123000_mf05_insight_lifecycle_foundation
           )
           if [[ "${actual[*]}" != "${expected[*]}" ]]; then
             echo "::error::Development-baseline migration directories changed; review bootstrap order before running CI."
@@ -219,6 +222,33 @@ jobs:
       - name: Apply isolated development baseline only
         run: ./node_modules/.bin/prisma migrate deploy --schema=prisma/dev-baseline/schema.prisma
 
+      - name: Provision canonical MF02 Insight lifecycle functions from official SQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          function_sql="$(mktemp)"
+          python - "$function_sql" <<'PY'
+          import pathlib
+          import sys
+
+          source = pathlib.Path("script/provision-mf02-test-role.sql").read_text(encoding="utf-8")
+          start = source.index("CREATE OR REPLACE FUNCTION public.mf02_lock_insight_inputs")
+          apply_start = source.index(
+              "CREATE OR REPLACE FUNCTION public.mf02_apply_insight_lifecycle",
+              start,
+          )
+          marker = "$mf02_apply_insight_lifecycle$;"
+          end = source.index(marker, apply_start) + len(marker)
+          sql = source[start:end] + "\n"
+          if sql.count("CREATE OR REPLACE FUNCTION") != 3:
+              raise SystemExit("Expected exactly three canonical MF02 Insight functions")
+          pathlib.Path(sys.argv[1]).write_text(sql, encoding="utf-8")
+          PY
+          psql "$DATABASE_URL" --no-psqlrc --set=ON_ERROR_STOP=1 --file="$function_sql"
+          psql "$DATABASE_URL" --no-psqlrc --set=ON_ERROR_STOP=1 \
+            --command='REVOKE ALL ON FUNCTION public.mf02_lock_insight_inputs(jsonb), public.mf02_lock_insight_generation(text), public.mf02_apply_insight_lifecycle(text,jsonb) FROM PUBLIC'
+          rm -f "$function_sql"
+
       - name: Grant minimum test-role privileges
         shell: bash
         run: |
@@ -226,7 +256,7 @@ jobs:
           sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres \
             --command='GRANT CONNECT ON DATABASE nusantarainsight_ai_mf05_pgtest_run1 TO nusantara_mf05_pgtest'
           sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=nusantarainsight_ai_mf05_pgtest_run1 \
-            --command='GRANT USAGE ON SCHEMA public TO nusantara_mf05_pgtest; GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "User", "Dataset", "Product", "Review", "Sales", "Prediction", "ForecastModelSelection", "Insight", "KeywordSummary", "ProductMapping", "ProductMappingStatusEvent", "DatasetProcessingStage" TO nusantara_mf05_pgtest'
+            --command='GRANT USAGE ON SCHEMA public TO nusantara_mf05_pgtest; GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "User", "Dataset", "Product", "Review", "Sales", "Prediction", "ForecastModelSelection", "Insight", "KeywordSummary", "ProductMapping", "ProductMappingStatusEvent", "DatasetProcessingStage", "NotificationOutbox" TO nusantara_mf05_pgtest; GRANT EXECUTE ON FUNCTION public.mf02_lock_insight_inputs(jsonb), public.mf02_lock_insight_generation(text), public.mf02_apply_insight_lifecycle(text,jsonb) TO nusantara_mf05_pgtest'
           printf 'DATABASE_URL=%s\n' "$MF05_TEST_DATABASE_URL" >> "$GITHUB_ENV"
 
       - name: Verify MF05 target guard and non-superuser identity
