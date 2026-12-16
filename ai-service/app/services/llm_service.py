@@ -5,6 +5,9 @@ LM_STUDIO_URL = "http://localhost:1234/v1/chat/completions"
 MODEL_ID       = "qwen2.5-1.5b-instruct"
 
 MAX_PROMPT_CHARS = 4000
+TEMPERATURE = 0.1
+MAX_TOKENS = 500
+STREAM = False
 
 
 def generate_natural_insight(prompt: str) -> str:
@@ -32,9 +35,9 @@ def generate_natural_insight(prompt: str) -> str:
                 "content": prompt
             }
         ],
-        "temperature": 0.1,
-        "max_tokens":  500,   # ← dinaikkan agar narasi bisa lebih panjang
-        "stream":      False,
+        "temperature": TEMPERATURE,
+        "max_tokens": MAX_TOKENS,
+        "stream": STREAM,
     }
 
     print(f"📤 SENDING PAYLOAD TO LLM:\n{payload}\n")

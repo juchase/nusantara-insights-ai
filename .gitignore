@@ -45,4 +45,17 @@ next-env.d.ts
 ai-service/venv/
 ai-service/venv311/
 ai-service/__pycache__/
+.venv
+
+# Python bytecode caches
+__pycache__/
 *.pyc
+*.pyo
+
+# Generated backtesting intermediate outputs
+ai-service/backtesting_results/daily_dataset.csv
+ai-service/backtesting_results/weekly_dataset.csv
+ai-service/backtesting_results/baseline/*_predictions.csv
+ai-service/backtesting_results/baseline/*_fold_metrics.csv
+ai-service/backtesting_results/intermittent/*_predictions.csv
+ai-service/backtesting_results/intermittent/*_fold_metrics.csv

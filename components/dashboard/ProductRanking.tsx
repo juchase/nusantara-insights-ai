@@ -13,9 +13,10 @@ interface ProductRank {
   id: string;
   name: string;
   totalReviews: number;
-  positiveRate: number;
-  negativeRate: number;
-  healthScore: number;
+  positiveRate: number | null;
+  negativeRate: number | null;
+  healthScore: number | null;
+  sentimentAvailable: boolean;
   riskLevel: string;
   dominantIssue: string;
 }
@@ -33,6 +34,7 @@ const RISK_STYLE: Record<string, { className: string; label: string }> = {
   medium: { className: "bg-primary/15 text-primary", label: "Sedang" },
   high: { className: "bg-danger/15 text-danger", label: "Tinggi" },
   unknown: { className: "bg-card text-muted", label: "—" },
+  unavailable: { className: "bg-card text-muted", label: "Belum tersedia" },
 };
 
 function ScoreBar({ value }: { value: number }) {
@@ -93,9 +95,9 @@ function TopCard({
         <span className="text-[10px] text-muted w-16 shrink-0 flex items-center gap-1">
           Health <Info size={10} className="text-muted" />
         </span>
-        <ScoreBar value={product.healthScore} />
+        {product.healthScore === null ? <span className="flex-1 text-right text-[10px] text-muted">Belum tersedia</span> : <ScoreBar value={product.healthScore} />}
         <span className="text-[10px] font-bold text-foreground w-8 text-right">
-          {product.healthScore}
+          {product.healthScore ?? "—"}
         </span>
 
         <div className="absolute bottom-full left-0 mb-1.5 w-60 p-2 bg-background border border-border rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-150 z-30 pointer-events-none">
@@ -115,11 +117,11 @@ function TopCard({
         <div className="flex-1 h-1.5 bg-card rounded-full overflow-hidden">
           <div
             className="h-full rounded-full bg-secondary"
-            style={{ width: `${product.positiveRate}%` }}
+            style={{ width: `${product.positiveRate ?? 0}%` }}
           />
         </div>
         <span className="text-[10px] font-bold text-foreground w-8 text-right">
-          {product.positiveRate}%
+          {product.positiveRate == null ? "Belum tersedia" : `${product.positiveRate}%`}
         </span>
 
         <div className="absolute bottom-full left-0 mb-1.5 w-60 p-2 bg-background border border-border rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-150 z-30 pointer-events-none">
@@ -299,13 +301,13 @@ export default function ProductRanking() {
                       {p.name}
                     </span>
                     <div className="w-24 flex items-center gap-2 justify-end">
-                      <ScoreBar value={p.healthScore} />
+                      {p.healthScore === null ? <span className="text-muted">—</span> : <ScoreBar value={p.healthScore} />}
                       <span className="text-foreground font-bold w-6 text-right">
-                        {p.healthScore}
+                        {p.healthScore ?? "—"}
                       </span>
                     </div>
                     <span className="w-12 text-right text-muted font-medium">
-                      {p.positiveRate}%
+                      {p.positiveRate == null ? "—" : `${p.positiveRate}%`}
                     </span>
                     <span
                       className={`w-16 text-center text-[9px] font-bold px-1.5 py-0.5 rounded-full ${risk.className}`}

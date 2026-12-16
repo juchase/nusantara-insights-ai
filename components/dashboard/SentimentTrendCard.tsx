@@ -25,6 +25,11 @@ const TREND_CONFIG = {
     icon: <Info size={14} />,
     arrow: "—",
   },
+  unavailable: {
+    className: "bg-card text-muted",
+    icon: <Info size={14} />,
+    arrow: "—",
+  },
 };
 
 export default function SentimentTrendCard({
@@ -83,7 +88,7 @@ export default function SentimentTrendCard({
             </div>
           </div>
           <p className="text-xs text-muted mt-1">
-            Periode awal vs periode akhir
+            Periode awal vs periode akhir (seluruh ulasan valid)
           </p>
         </div>
         <span

@@ -3,10 +3,16 @@ name: MF05 CI
 on:
   pull_request:
     branches:
+      - main
+      - develop
       - refactor/nusantarainsight
+
   push:
     branches:
+      - main
+      - develop
       - refactor/nusantarainsight
+
   workflow_dispatch:
 
 permissions:
@@ -75,21 +81,32 @@ jobs:
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
           sudo apt-get update
-          sudo apt-get install -y postgresql-18 postgresql-client-18
+
+          # Prevent package post-install from auto-creating/starting PostgreSQL
+          # 18 on the runner's default 5432 port. The test cluster is created
+          # explicitly below with its isolated port and loopback binding.
+          sudo install -d -m 0755 /etc/postgresql-common
+          cluster_config=/etc/postgresql-common/createcluster.conf
+          if [[ -f "$cluster_config" ]]; then
+            sudo sed -i -E '/^[[:space:]]*#?[[:space:]]*create_main_cluster[[:space:]]*=/d' "$cluster_config"
+          fi
+          printf 'create_main_cluster = false\n' | sudo tee -a "$cluster_config" >/dev/null
+          sudo grep -qx 'create_main_cluster = false' "$cluster_config"
+          sudo apt-get install -y -o Dpkg::Options::="--force-confold" postgresql-18 postgresql-client-18
 
       - name: Configure loopback-only PostgreSQL 18 on port 5433
         shell: bash
         run: |
           set -euo pipefail
-          sudo pg_conftool 18 main set listen_addresses "'127.0.0.1'"
-          sudo pg_conftool 18 main set port 5433
-
+          cluster_name=mf05_ci
           diagnose_startup_failure() {
-            echo "::error::PostgreSQL 18 main failed to start on loopback port 5433; collecting sanitized service diagnostics."
-            sudo systemctl status postgresql@18-main.service --no-pager || true
-            sudo journalctl -u postgresql@18-main.service -n 100 --no-pager || true
+            echo "::error::PostgreSQL 18 mf05_ci failed to start on loopback port 5433; collecting sanitized service diagnostics."
             sudo pg_lsclusters || true
-            log_file=/var/log/postgresql/postgresql-18-main.log
+            sudo systemctl status postgresql@18-mf05_ci.service --no-pager || true
+            sudo journalctl -u postgresql@18-mf05_ci.service -n 100 --no-pager || true
+            sudo pg_conftool 18 mf05_ci show port || true
+            sudo pg_conftool 18 mf05_ci show listen_addresses || true
+            log_file=/var/log/postgresql/postgresql-18-mf05_ci.log
             if [[ -r "$log_file" ]]; then
               echo "PostgreSQL startup log tail ($log_file):"
               sudo tail -n 100 "$log_file" || true
@@ -98,22 +115,50 @@ jobs:
             fi
           }
 
-          if sudo pg_lsclusters --no-header | grep -qE '^18[[:space:]]+main[[:space:]].*[[:space:]]online([[:space:]]|$)'; then
-            if sudo pg_ctlcluster 18 main restart; then
-              :
-            else
-              startup_status=$?
-              diagnose_startup_failure
-              exit "$startup_status"
-            fi
+          if sudo pg_lsclusters --no-header | grep -qE '^18[[:space:]]+mf05_ci[[:space:]]'; then
+            echo "::error::Unexpected PostgreSQL 18 mf05_ci cluster already exists; refusing to reuse runner state."
+            diagnose_startup_failure
+            exit 1
+          fi
+
+          if sudo pg_createcluster 18 mf05_ci --port=5433 --start-conf=manual; then
+            :
           else
-            if sudo pg_ctlcluster 18 main start; then
-              :
-            else
-              startup_status=$?
-              diagnose_startup_failure
-              exit "$startup_status"
-            fi
+            cluster_status=$?
+            diagnose_startup_failure
+            exit "$cluster_status"
+          fi
+          postgresql_conf="/etc/postgresql/18/${cluster_name}/postgresql.conf"
+          if sudo sed -i -E '/^[[:space:]]*listen_addresses[[:space:]]*=/d' "$postgresql_conf" && \
+             printf "listen_addresses = '127.0.0.1'\n" | sudo tee -a "$postgresql_conf" >/dev/null; then
+            :
+          else
+            config_status=$?
+            diagnose_startup_failure
+            exit "$config_status"
+          fi
+          if sudo pg_conftool 18 mf05_ci set port 5433; then
+            :
+          else
+            config_status=$?
+            diagnose_startup_failure
+            exit "$config_status"
+          fi
+          listen_value=$(sudo awk -F= '/^[[:space:]]*listen_addresses[[:space:]]*=/{value=$2; sub(/#.*$/, "", value); gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
+          port_value=$(sudo awk -F= '/^[[:space:]]*port[[:space:]]*=/{value=$2; sub(/#.*$/, "", value); gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
+
+          echo "Parsed listen_addresses=[$listen_value]"
+          echo "Parsed port=[$port_value]"
+
+          [[ "$listen_value" == "'127.0.0.1'" ]]
+          [[ "$port_value" == "5433" ]]
+
+          if sudo pg_ctlcluster 18 mf05_ci start; then
+            :
+          else
+            startup_status=$?
+            diagnose_startup_failure
+            exit "$startup_status"
           fi
 
           if sudo pg_isready --host=127.0.0.1 --port=5433; then
@@ -145,6 +190,7 @@ jobs:
           migration_url="postgresql://mf05_ci_migrator:${migrator_password}@127.0.0.1:5433/${db_name}"
           {
             printf 'MF05_TEST_DATABASE_URL=%s\n' "$test_url"
+            printf 'AI_DATABASE_URL=%s\n' "$test_url"
             printf 'DATABASE_URL=%s\n' "$migration_url"
           } >> "$GITHUB_ENV"
           unset test_password migrator_password test_url migration_url
@@ -152,7 +198,7 @@ jobs:
       - name: Install Python integration-test dependencies
         run: >-
           python -m pip install --disable-pip-version-check
-          pytest sqlalchemy psycopg2-binary pandas "numpy<2" requests
+          pytest sqlalchemy psycopg2-binary "psycopg[binary]" pandas "numpy<2" requests
           "spacy==3.7.0" Sastrawi "python-dotenv>=1.0,<2"
 
       - name: Verify resolved Python dependency consistency
@@ -170,6 +216,7 @@ jobs:
             20261204120000_initial
             20261204121000_sql_invariants
             20261204122000_mf05_sentiment_availability
+            20261204123000_mf05_insight_lifecycle_foundation
           )
           if [[ "${actual[*]}" != "${expected[*]}" ]]; then
             echo "::error::Development-baseline migration directories changed; review bootstrap order before running CI."
@@ -179,6 +226,33 @@ jobs:
       - name: Apply isolated development baseline only
         run: ./node_modules/.bin/prisma migrate deploy --schema=prisma/dev-baseline/schema.prisma
 
+      - name: Provision canonical MF02 Insight lifecycle functions from official SQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          function_sql="$(mktemp)"
+          python - "$function_sql" <<'PY'
+          import pathlib
+          import sys
+
+          source = pathlib.Path("script/provision-mf02-test-role.sql").read_text(encoding="utf-8")
+          start = source.index("CREATE OR REPLACE FUNCTION public.mf02_lock_insight_inputs")
+          apply_start = source.index(
+              "CREATE OR REPLACE FUNCTION public.mf02_apply_insight_lifecycle",
+              start,
+          )
+          marker = "$mf02_apply_insight_lifecycle$;"
+          end = source.index(marker, apply_start) + len(marker)
+          sql = source[start:end] + "\n"
+          if sql.count("CREATE OR REPLACE FUNCTION") != 3:
+              raise SystemExit("Expected exactly three canonical MF02 Insight functions")
+          pathlib.Path(sys.argv[1]).write_text(sql, encoding="utf-8")
+          PY
+          psql "$DATABASE_URL" --no-psqlrc --set=ON_ERROR_STOP=1 --file="$function_sql"
+          psql "$DATABASE_URL" --no-psqlrc --set=ON_ERROR_STOP=1 \
+            --command='REVOKE ALL ON FUNCTION public.mf02_lock_insight_inputs(jsonb), public.mf02_lock_insight_generation(text), public.mf02_apply_insight_lifecycle(text,jsonb) FROM PUBLIC'
+          rm -f "$function_sql"
+
       - name: Grant minimum test-role privileges
         shell: bash
         run: |
@@ -186,7 +260,7 @@ jobs:
           sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=postgres \
             --command='GRANT CONNECT ON DATABASE nusantarainsight_ai_mf05_pgtest_run1 TO nusantara_mf05_pgtest'
           sudo -u postgres psql --no-psqlrc --set=ON_ERROR_STOP=1 --port=5433 --dbname=nusantarainsight_ai_mf05_pgtest_run1 \
-            --command='GRANT USAGE ON SCHEMA public TO nusantara_mf05_pgtest; GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "User", "Dataset", "Product", "Review", "Sales", "Prediction", "ForecastModelSelection", "Insight", "KeywordSummary", "ProductMapping", "ProductMappingStatusEvent", "DatasetProcessingStage" TO nusantara_mf05_pgtest'
+            --command='GRANT USAGE ON SCHEMA public TO nusantara_mf05_pgtest; GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "User", "Dataset", "Product", "Review", "Sales", "Prediction", "ForecastModelSelection", "Insight", "KeywordSummary", "ProductMapping", "ProductMappingStatusEvent", "DatasetProcessingStage", "NotificationOutbox" TO nusantara_mf05_pgtest; GRANT EXECUTE ON FUNCTION public.mf02_lock_insight_inputs(jsonb), public.mf02_lock_insight_generation(text), public.mf02_apply_insight_lifecycle(text,jsonb) TO nusantara_mf05_pgtest'
           printf 'DATABASE_URL=%s\n' "$MF05_TEST_DATABASE_URL" >> "$GITHUB_ENV"
 
       - name: Verify MF05 target guard and non-superuser identity
@@ -256,20 +330,92 @@ jobs:
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.gpg] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
           sudo apt-get update
-          sudo apt-get install -y postgresql-18 postgresql-client-18
+
+          # Prevent package post-install from auto-creating/starting PostgreSQL
+          # 18 on the runner's default 5432 port. The test cluster is created
+          # explicitly below with its isolated port and loopback binding.
+          sudo install -d -m 0755 /etc/postgresql-common
+          cluster_config=/etc/postgresql-common/createcluster.conf
+          if [[ -f "$cluster_config" ]]; then
+            sudo sed -i -E '/^[[:space:]]*#?[[:space:]]*create_main_cluster[[:space:]]*=/d' "$cluster_config"
+          fi
+          printf 'create_main_cluster = false\n' | sudo tee -a "$cluster_config" >/dev/null
+          sudo grep -qx 'create_main_cluster = false' "$cluster_config"
+          sudo apt-get install -y -o Dpkg::Options::="--force-confold" postgresql-18 postgresql-client-18
 
       - name: Configure loopback-only PostgreSQL 18 on port 5433
         shell: bash
         run: |
           set -euo pipefail
-          sudo pg_conftool 18 main set listen_addresses "'127.0.0.1'"
-          sudo pg_conftool 18 main set port 5433
-          if sudo pg_lsclusters --no-header | grep -qE '^18[[:space:]]+main[[:space:]].*[[:space:]]online([[:space:]]|$)'; then
-            sudo pg_ctlcluster 18 main restart
-          else
-            sudo pg_ctlcluster 18 main start
+          cluster_name=mf04_ci
+          diagnose_startup_failure() {
+            echo "::error::PostgreSQL 18 mf04_ci failed to start on loopback port 5433; collecting sanitized service diagnostics."
+            sudo pg_lsclusters || true
+            sudo systemctl status postgresql@18-mf04_ci.service --no-pager || true
+            sudo journalctl -u postgresql@18-mf04_ci.service -n 100 --no-pager || true
+            sudo pg_conftool 18 mf04_ci show port || true
+            sudo pg_conftool 18 mf04_ci show listen_addresses || true
+            log_file=/var/log/postgresql/postgresql-18-mf04_ci.log
+            if [[ -r "$log_file" ]]; then
+              echo "PostgreSQL startup log tail ($log_file):"
+              sudo tail -n 100 "$log_file" || true
+            else
+              echo "PostgreSQL startup log is not readable at the expected Debian cluster path."
+            fi
+          }
+
+          if sudo pg_lsclusters --no-header | grep -qE '^18[[:space:]]+mf04_ci[[:space:]]'; then
+            echo "::error::Unexpected PostgreSQL 18 mf04_ci cluster already exists; refusing to reuse runner state."
+            diagnose_startup_failure
+            exit 1
           fi
-          sudo pg_isready --host=127.0.0.1 --port=5433
+
+          if sudo pg_createcluster 18 mf04_ci --port=5433 --start-conf=manual; then
+            :
+          else
+            cluster_status=$?
+            diagnose_startup_failure
+            exit "$cluster_status"
+          fi
+          postgresql_conf="/etc/postgresql/18/${cluster_name}/postgresql.conf"
+          if sudo sed -i -E '/^[[:space:]]*listen_addresses[[:space:]]*=/d' "$postgresql_conf" && \
+             printf "listen_addresses = '127.0.0.1'\n" | sudo tee -a "$postgresql_conf" >/dev/null; then
+            :
+          else
+            config_status=$?
+            diagnose_startup_failure
+            exit "$config_status"
+          fi
+          if sudo pg_conftool 18 mf04_ci set port 5433; then
+            :
+          else
+            config_status=$?
+            diagnose_startup_failure
+            exit "$config_status"
+          fi
+          listen_value=$(sudo awk -F= '/^[[:space:]]*listen_addresses[[:space:]]*=/{value=$2; sub(/#.*$/, "", value); gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
+          port_value=$(sudo awk -F= '/^[[:space:]]*port[[:space:]]*=/{value=$2; sub(/#.*$/, "", value); gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)} END{print value}' "$postgresql_conf")
+
+          echo "Parsed listen_addresses=[$listen_value]"
+          echo "Parsed port=[$port_value]"
+
+          [[ "$listen_value" == "'127.0.0.1'" ]]
+          [[ "$port_value" == "5433" ]]
+
+          if sudo pg_ctlcluster 18 mf04_ci start; then
+            :
+          else
+            startup_status=$?
+            diagnose_startup_failure
+            exit "$startup_status"
+          fi
+          if sudo pg_isready --host=127.0.0.1 --port=5433; then
+            :
+          else
+            readiness_status=$?
+            diagnose_startup_failure
+            exit "$readiness_status"
+          fi
 
       - name: Create isolated MF04 role and disposable database
         id: mf04-bootstrap
@@ -303,7 +449,7 @@ jobs:
           unset test_password test_url
 
       - name: Install minimal MF04 integration-test dependencies
-        run: python -m pip install --disable-pip-version-check pytest sqlalchemy psycopg2-binary
+        run: python -m pip install --disable-pip-version-check pytest sqlalchemy psycopg2-binary "psycopg[binary]"
 
       - name: Run MF04 disposable-target guard tests
         working-directory: ai-service

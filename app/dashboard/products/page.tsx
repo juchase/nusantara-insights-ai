@@ -11,23 +11,52 @@ import {
 } from "lucide-react";
 
 import { safeFetch } from "@/lib/safe-fetch";
+import {
+  getInsightContextKey,
+  insightContextLabel,
+  resolveDashboardInsightContext,
+} from "@/lib/dashboard-insight-context.mjs";
 
 type Product = {
   id: string;
   name: string;
   category: string | null;
   createdAt: string;
+  datasetType: "REVIEW" | "SALES" | "LEGACY_UNCLASSIFIED" | null;
+  contexts?: ProductInsightContext[];
   _count?: {
     reviews: number;
     sales: number;
     predictions: number;
   };
   insights?: {
-    healthScore: number;
+    healthScore: number | null;
+    healthScoreAvailable: boolean | null;
+    sentimentAvailable: boolean | null;
+    sentimentAvailabilityStatus: "available" | "unavailable" | "unknown";
+    sentimentScore: number | null;
+    scope: "SALES_ONLY" | "MAPPED_COMBINED" | "LEGACY_UNVERIFIED";
     riskLevel: string;
     dominantIssue: string;
     updatedAt: string;
   }[];
+};
+
+type ProductInsightContext = {
+  frequency?: "D" | "W" | null;
+  freq?: "D" | "W" | null;
+  scope: "SALES_ONLY" | "MAPPED_COMBINED" | "REVIEW_ONLY" | "LEGACY_UNVERIFIED";
+  productMappingId?: string | null;
+  provenance?: { reviewDatasetId?: string | null } | null;
+  generationId?: string;
+  healthScore: number | null;
+  healthScoreAvailable: boolean | null;
+  sentimentAvailable: boolean | null;
+  sentimentAvailabilityStatus: "available" | "unavailable" | "unknown";
+  sentimentScore: number | null;
+  riskLevel: string;
+  dominantIssue: string;
+  updatedAt: string;
 };
 
 const riskStyles: Record<string, { label: string; className: string }> = {
@@ -35,6 +64,7 @@ const riskStyles: Record<string, { label: string; className: string }> = {
   medium: { label: "Sedang", className: "bg-primary/15 text-primary" },
   high: { label: "Tinggi", className: "bg-danger/15 text-danger" },
   unknown: { label: "Belum ada", className: "bg-card text-muted" },
+  unavailable: { label: "Belum tersedia", className: "bg-card text-muted" },
 };
 
 function MetricTile({
@@ -65,6 +95,7 @@ export default function ProductsPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
+  const [selectedContextKeys, setSelectedContextKeys] = useState<Record<string, string>>({});
 
   useEffect(() => {
     const loadProducts = async () => {
@@ -76,27 +107,43 @@ export default function ProductsPage() {
     loadProducts();
   }, []);
 
+  const contextResolutions = useMemo(() => new Map(products.map((product) => [
+    product.id,
+    resolveDashboardInsightContext(
+      product.id,
+      product.contexts ?? [],
+      selectedContextKeys[product.id] ?? "",
+    ),
+  ])), [products, selectedContextKeys]);
+
+  const selectedInsights = useMemo(() => products.flatMap((product) => {
+    const resolution = contextResolutions.get(product.id);
+    return resolution?.kind === "selected" ? [{ product, insight: resolution.context }] : [];
+  }), [products, contextResolutions]);
+
   const filteredProducts = useMemo(() => {
     const term = query.trim().toLowerCase();
     if (!term) return products;
 
     return products.filter((product) => {
-      return [product.name, product.category, product.insights?.[0]?.riskLevel]
+      const resolution = contextResolutions.get(product.id);
+      const selectedInsight = resolution?.kind === "selected" ? resolution.context : null;
+      const riskLabel = riskStyles[selectedInsight?.riskLevel ?? "unknown"]?.label;
+      const contextLabel = selectedInsight ? insightContextLabel(selectedInsight) : null;
+      return [product.name, product.category, riskLabel, contextLabel]
         .filter(Boolean)
         .some((value) => value?.toLowerCase().includes(term));
     });
-  }, [products, query]);
+  }, [products, query, contextResolutions]);
 
   const totalReviews = products.reduce(
     (sum, product) => sum + (product._count?.reviews ?? 0),
     0,
   );
-  const productsWithInsights = products.filter(
-    (product) => product.insights && product.insights.length > 0,
+  const productsWithInsights = products.filter((product) =>
+    (product.contexts ?? []).some((context) => Boolean(getInsightContextKey(product.id, context))),
   ).length;
-  const highRiskProducts = products.filter(
-    (product) => product.insights?.[0]?.riskLevel === "high",
-  ).length;
+  const highRiskProducts = selectedInsights.filter(({ insight }) => insight.riskLevel === "high").length;
 
   return (
     <div className="mx-auto max-w-[1200px] space-y-5 pb-8 pt-4 lg:space-y-6 lg:pt-6 bg-background text-foreground">
@@ -158,14 +205,17 @@ export default function ProductsPage() {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[820px] text-left">
+          <table className="w-full min-w-[1100px] text-left">
             <thead className="bg-card/50 text-xs font-bold uppercase tracking-wider text-muted">
               <tr>
                 <th className="px-5 py-3">Produk</th>
                 <th className="px-5 py-3">Kategori</th>
-                <th className="px-5 py-3">Ulasan</th>
-                <th className="px-5 py-3">Sales</th>
+                <th className="px-5 py-3">Tipe dataset</th>
+                <th className="px-5 py-3">Ulasan (REVIEW)</th>
+                <th className="px-5 py-3">Sales (SALES)</th>
+                <th className="px-5 py-3">Konteks Insight</th>
                 <th className="px-5 py-3">Health</th>
+                <th className="px-5 py-3">Sentiment snapshot</th>
                 <th className="px-5 py-3">Risiko</th>
                 <th className="px-5 py-3">Isu dominan</th>
               </tr>
@@ -173,22 +223,33 @@ export default function ProductsPage() {
             <tbody className="divide-y divide-border text-sm">
               {loading ? (
                 <tr>
-                  <td className="px-5 py-8 text-center text-muted" colSpan={7}>
+                  <td className="px-5 py-8 text-center text-muted" colSpan={10}>
                     Memuat produk...
                   </td>
                 </tr>
               ) : filteredProducts.length === 0 ? (
                 <tr>
-                  <td className="px-5 py-8 text-center text-muted" colSpan={7}>
+                  <td className="px-5 py-8 text-center text-muted" colSpan={10}>
                     Tidak ada produk yang cocok.
                   </td>
                 </tr>
               ) : (
                 filteredProducts.map((product) => {
-                  const insight = product.insights?.[0];
+                  const resolution = contextResolutions.get(product.id) ?? { kind: "none" as const };
+                  const contexts = (product.contexts ?? []).filter((context) =>
+                    Boolean(getInsightContextKey(product.id, context)),
+                  );
+                  const insight = resolution.kind === "selected" ? resolution.context : null;
                   const risk =
                     riskStyles[insight?.riskLevel ?? "unknown"] ??
                     riskStyles.unknown;
+                  const sentimentSnapshot = !insight
+                    ? "Pilih konteks"
+                    : insight.sentimentAvailable === true
+                      ? `Tersedia · skor ${insight.sentimentScore ?? "—"}%`
+                      : insight.sentimentAvailable === false
+                        ? "Tidak tersedia"
+                        : "Status belum diketahui";
 
                   return (
                     <tr
@@ -209,6 +270,9 @@ export default function ProductsPage() {
                       <td className="px-5 py-4 text-muted">
                         {product.category ?? "-"}
                       </td>
+                      <td className="px-5 py-4 text-muted">
+                        {product.datasetType ?? "Tidak tersedia"}
+                      </td>
                       <td className="px-5 py-4 text-foreground">
                         {product._count?.reviews ?? 0}
                       </td>
@@ -216,9 +280,46 @@ export default function ProductsPage() {
                         {product._count?.sales ?? 0}
                       </td>
                       <td className="px-5 py-4">
+                        {contexts.length === 0 ? (
+                          <p className="text-xs text-muted">Belum ada konteks Insight aktif.</p>
+                        ) : contexts.length === 1 && resolution.kind !== "invalid" ? (
+                          <p className="text-xs text-muted">{insightContextLabel(contexts[0])}</p>
+                        ) : (
+                          <div className="space-y-1">
+                            <label className="sr-only" htmlFor={`insight-context-${product.id}`}>
+                              Pilih konteks Insight untuk {product.name}
+                            </label>
+                            <select
+                              id={`insight-context-${product.id}`}
+                              aria-label={`Pilih konteks Insight untuk ${product.name}`}
+                              value={insight ? getInsightContextKey(product.id, insight) ?? "" : ""}
+                              onChange={(event) => setSelectedContextKeys((current) => ({
+                                ...current,
+                                [product.id]: event.target.value,
+                              }))}
+                              className="max-w-64 rounded-md border border-border bg-card px-2 py-1 text-xs"
+                            >
+                              <option value="">Pilih konteks</option>
+                              {contexts.map((context) => {
+                                const key = getInsightContextKey(product.id, context)!;
+                                return <option key={key} value={key}>{insightContextLabel(context)}</option>;
+                              })}
+                            </select>
+                            {resolution.kind === "invalid" && (
+                              <p role="alert" className="text-xs text-danger">
+                                Konteks sebelumnya sudah tidak aktif. Pilih konteks aktif secara eksplisit.
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-5 py-4">
                         <span className="font-medium text-foreground">
-                          {insight?.healthScore ?? "-"}
+                          {insight?.healthScoreAvailable ? insight.healthScore : "Belum tersedia"}
                         </span>
+                      </td>
+                      <td className="px-5 py-4 text-xs text-muted" data-sentiment-availability={insight?.sentimentAvailabilityStatus ?? "unselected"}>
+                        {sentimentSnapshot}
                       </td>
                       <td className="px-5 py-4">
                         <span

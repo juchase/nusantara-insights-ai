@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --turbo",
+    "dev": "node script/dev-local.mjs",
+    "dev:web": "next dev --turbo",
+    "dev:worker": "node --env-file=.env script/keyword-summary-stage-worker.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",

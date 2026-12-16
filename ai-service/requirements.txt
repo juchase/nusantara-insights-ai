@@ -6,6 +6,7 @@ pydantic
 python-dotenv
 sqlalchemy
 psycopg2-binary
+psycopg[binary]
 sastrawi
 joblib
 scikit-learn==1.8.0

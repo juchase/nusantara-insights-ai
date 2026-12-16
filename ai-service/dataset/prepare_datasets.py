@@ -48,14 +48,14 @@ df_ulasan = df_ulasan.rename(columns={
 # 2. Tambah review_id sebagai primary key
 df_ulasan.insert(0, "review_id", range(1, len(df_ulasan) + 1))
 
-# 3. Normalkan label sentimen ke huruf kecil (positif/negatif)
-#    PRDECT-ID hanya punya Positive/Negative, tidak ada Neutral
+# 3. Normalkan label sumber ke huruf kecil.
+#    Label netral adalah proxy yang diturunkan dari rating 3, bukan anotasi
+#    netral independen dari PRDECT-ID.
 df_ulasan["sentiment_label"] = df_ulasan["sentiment_label"].str.lower()
 
-# 4. Tambah kolom netral dummy untuk ulasan dengan rating 3
-#    (PRDECT-ID tidak punya label Neutral, kita derive dari star_rating)
+# 4. Tetapkan label neutral kanonis untuk ulasan dengan rating 3.
 mask_netral = df_ulasan["star_rating"] == 3
-df_ulasan.loc[mask_netral, "sentiment_label"] = "netral"
+df_ulasan.loc[mask_netral, "sentiment_label"] = "neutral"
 print(f"\n  Baris diubah ke Netral (star_rating=3): {mask_netral.sum()}")
 
 # 5. Pilih dan urutkan kolom sesuai skema Bab 3
