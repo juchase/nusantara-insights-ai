@@ -31,11 +31,13 @@ def valid_mapping_row(**overrides):
         "sales_dataset_owner": "owner-1",
         "sales_type": "SALES",
         "sales_status": "PROCESSED",
+        "sales_rows_accepted": 12,
         "review_owner": "owner-1",
         "review_product_dataset": "review-dataset-1",
         "review_dataset_owner": "owner-1",
         "review_type": "REVIEW",
         "review_status": "PROCESSED",
+        "review_rows_accepted": 12,
     }
     values.update(overrides)
     return tuple(values.values())
@@ -143,7 +145,7 @@ class InsightMappingContractTests(unittest.TestCase):
         for guard in (
             "m.status='VALIDATED'", 'm."lastValidatedAt" IS NOT NULL',
             'm."lastValidatedByUserId" IS NOT NULL', "sd.type='SALES'",
-            "rd.type='REVIEW'", "sd.status='PROCESSED'", "rd.status='PROCESSED'",
+            "rd.type='REVIEW'", "sd.status IN ('PROCESSED', 'PARTIAL')", "rd.status IN ('PROCESSED', 'PARTIAL')",
         ):
             self.assertIn(guard, sql)
 
@@ -156,6 +158,8 @@ class InsightMappingContractTests(unittest.TestCase):
             valid_mapping_row(review_type="SALES"),
             valid_mapping_row(review_status="PROCESSING"),
             valid_mapping_row(sales_status="PROCESSING"),
+            valid_mapping_row(review_status="PARTIAL", review_rows_accepted=0),
+            valid_mapping_row(sales_status="PARTIAL", sales_rows_accepted=0),
             valid_mapping_row(validator_id=None),
             valid_mapping_row(validated_at=None),
         ]

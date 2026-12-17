@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import SentimentDistributionSkeleton from "@/components/dashboard/skeleton/SentimentDistributionSkeleton";
 import { Info } from "lucide-react";
 
@@ -34,6 +35,12 @@ export default function SentimentDistribution({
       <div className="glass-card border border-border p-5">
         <p className="text-sm font-bold text-foreground mb-1">Distribusi Sentimen</p>
         <p className="text-xs text-muted">Analisis sentiment belum tersedia untuk produk ini.</p>
+        <Link
+          href="/dashboard/reviews"
+          className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-primary transition hover:underline"
+        >
+          Lihat analisis sentimen →
+        </Link>
       </div>
     );
   }
@@ -42,6 +49,12 @@ export default function SentimentDistribution({
       <div className="glass-card border border-border p-5" role="status">
         <p className="text-sm font-bold text-foreground mb-1">Distribusi Sentimen</p>
         <p className="text-xs text-muted">Status sentiment belum diketahui.</p>
+        <Link
+          href="/dashboard/reviews"
+          className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-primary transition hover:underline"
+        >
+          Lihat analisis sentimen →
+        </Link>
       </div>
     );
   }
@@ -85,6 +98,13 @@ export default function SentimentDistribution({
           </div>
         ))}
       </div>
+
+      <Link
+        href="/dashboard/reviews"
+        className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-primary transition hover:underline"
+      >
+        Lihat analisis sentimen →
+      </Link>
     </div>
   );
 }

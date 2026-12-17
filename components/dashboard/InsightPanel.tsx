@@ -2,7 +2,18 @@
 
 import { InsightResponse } from "@/types/insight";
 import InsightPanelSkeleton from "@/components/dashboard/skeleton/InsightPanelSkeleton";
-import { Info } from "lucide-react";
+import {
+  ArrowUpRight,
+  CheckCircle2,
+  Info,
+  Lightbulb,
+  Sparkles,
+} from "lucide-react";
+import Link from "next/link";
+import {
+  previewInsightNarrative,
+  resolveInsightNarrative,
+} from "@/lib/insight-narrative.mjs";
 
 interface Props {
   insight: InsightResponse | null;
@@ -10,135 +21,196 @@ interface Props {
   avgRating?: number;
   totalProducts?: number;
   loading: boolean;
+  showInsightCta?: boolean;
 }
 
-// Warna dot menggunakan variabel tema
 const DOT_COLOR: Record<string, string> = {
-  warning: "var(--color-primary)", // Emas
-  positive: "var(--color-secondary)", // Zamrud
-  danger: "var(--color-danger)", // Merah
-  opportunity: "var(--color-tertiary)", // Indigo
-  neutral: "var(--color-muted)", // Slate
+  warning: "var(--color-primary)",
+  positive: "var(--color-secondary)",
+  danger: "var(--color-danger)",
+  opportunity: "var(--color-tertiary)",
+  neutral: "var(--color-muted)",
 };
 
-const PRIORITY_STYLE: Record<string, { className: string }> = {
-  HIGH: { className: "bg-danger/15 text-danger" },
-  MEDIUM: { className: "bg-primary/15 text-primary" },
-  LOW: { className: "bg-secondary/15 text-secondary" },
+const PRIORITY_STYLE: Record<string, string> = {
+  HIGH: "bg-danger/10 text-danger",
+  MEDIUM: "bg-primary/10 text-primary",
+  LOW: "bg-secondary/10 text-secondary",
 };
 
-export default function InsightPanel({ insight, loading }: Props) {
-  // ── LOADING ──────────────────────────────────────────────
-  if (loading) {
-    return <InsightPanelSkeleton />;
-  }
-
-  // ── EMPTY ──────────────────────────────────────────────
-  if (
-    !insight ||
-    (insight.insights.length === 0 && insight.recommendations.length === 0)
-  ) {
-    return null;
-  }
-
-  // ── DATA ADA ────────────────────────────────────────────
+function EmptyContent({
+  title,
+  description,
+}: {
+  title: string;
+  description: string;
+}) {
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      {/* ─── Insights Panel ─── */}
-      <div className="glass-card border border-border p-5">
-        {/* Judul dengan Tooltip */}
-        <div className="flex items-center gap-1.5 group cursor-help w-fit mb-1 relative">
-          <p className="text-sm font-bold text-foreground">AI Insight Bisnis</p>
-          <Info size={14} className="text-muted" />
-          {/* Tooltip Content */}
-          <div className="absolute left-0 top-full mt-2 w-64 p-2.5 bg-background border border-border rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-20 pointer-events-none">
-            <p className="text-[11px] text-muted font-normal normal-case tracking-normal leading-relaxed">
-              Temuan utama terkait performa bisnis, sentimen pelanggan, dan tren
-              penjualan yang diekstrak secara otomatis oleh sistem.
-            </p>
+    <div className="flex min-h-32 flex-col items-center justify-center rounded-xl border border-dashed border-border bg-background/25 px-4 py-5 text-center">
+      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-card text-muted">
+        <Info size={18} />
+      </span>
+      <p className="mt-3 text-sm font-semibold text-foreground">{title}</p>
+      <p className="mt-1 max-w-sm text-xs leading-relaxed text-muted">
+        {description}
+      </p>
+    </div>
+  );
+}
+
+export default function InsightPanel({
+  insight,
+  loading,
+  showInsightCta = false,
+}: Props) {
+  if (loading) return <InsightPanelSkeleton />;
+
+  const insights = insight?.insights ?? [];
+  const recommendations = insight?.recommendations ?? [];
+  const narrative = resolveInsightNarrative(insight);
+  const narrativePreview = previewInsightNarrative(narrative.text, 3);
+
+  return (
+    <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="min-w-0 rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5">
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-tertiary/10 text-tertiary">
+              <Sparkles size={17} />
+            </span>
+            <div>
+              <h2 className="text-sm font-semibold text-foreground">
+                AI Insight Bisnis
+              </h2>
+              <p className="mt-1 text-xs text-muted">
+                Temuan utama dari analisis data produk.
+              </p>
+            </div>
           </div>
+          {insight && (
+            <span className="shrink-0 rounded-full border border-border bg-background/40 px-2.5 py-1 text-[10px] font-medium text-muted">
+              {insight.llm_used ? "AI generatif" : "Rule engine"}
+            </span>
+          )}
         </div>
 
-        <p className="text-xs text-muted mb-4">
-          Hasil analisis {insight.llm_used ? "AI Generatif" : "rule engine"}
-        </p>
+        <div className="mb-4 rounded-xl border border-tertiary/20 bg-tertiary/5 p-3.5">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
+            Ringkasan Insight AI
+          </p>
+          {narrativePreview ? (
+            <p className="mt-2 text-xs leading-relaxed text-foreground/90">
+              {narrativePreview}
+            </p>
+          ) : (
+            <p className="mt-2 text-xs leading-relaxed text-muted">
+              Narasi AI belum tersedia untuk produk dan konteks ini. Jalankan
+              Generate Insight untuk membuat ringkasan.
+            </p>
+          )}
+        </div>
 
-        <div className="flex flex-col gap-2">
-          {insight.insights.map((item, i) => (
-            <div
-              key={i}
-              className="flex flex-wrap items-start gap-3 sm:flex-nowrap p-3 rounded-xl border border-border bg-card/50"
-            >
-              {/* Dot Indikator */}
-              <div
-                className="w-2 h-2 rounded-full shrink-0 mt-1.5"
-                style={{
-                  background: DOT_COLOR[item.type] ?? "var(--color-muted)",
-                }}
-              />
-
-              {/* Konten Teks */}
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-semibold text-foreground mb-0.5">
-                  {item.title}
-                </p>
-                <p className="text-xs text-muted leading-relaxed">
-                  {item.description}
-                </p>
-              </div>
-
-              {/* Label Prioritas dengan Tooltip */}
-              <div className="group/badge relative cursor-help shrink-0 mt-1 flex">
+        {insights.length > 0 ? (
+          <div className="space-y-2.5">
+            {insights.map((item, index) => (
+              <article
+                key={`${item.title}-${index}`}
+                className="flex items-start gap-3 rounded-xl border border-border/80 bg-background/25 p-3.5"
+              >
                 <span
-                  className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${PRIORITY_STYLE[item.priority]?.className}`}
-                >
-                  {item.priority}
-                </span>
-                {/* Tooltip Content untuk Badge */}
-                <div className="absolute right-0 top-full mt-2 w-48 p-2.5 bg-background border border-border rounded-lg shadow-xl opacity-0 invisible group-hover/badge:opacity-100 group-hover/badge:visible transition-all duration-200 z-30 pointer-events-none">
-                  <p className="text-[11px] text-muted font-normal normal-case tracking-normal leading-relaxed">
-                    {item.priority === "HIGH" &&
-                      "Prioritas Tinggi: Membutuhkan tindakan segera karena berdampak signifikan pada bisnis."}
-                    {item.priority === "MEDIUM" &&
-                      "Prioritas Sedang: Isu menengah yang perlu dievaluasi dalam waktu dekat."}
-                    {item.priority === "LOW" &&
-                      "Prioritas Rendah: Temuan minor, dapat dioptimasi nanti."}
+                  className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                  style={{
+                    background: DOT_COLOR[item.type] ?? "var(--color-muted)",
+                  }}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-semibold text-foreground">
+                      {item.title}
+                    </p>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${
+                        PRIORITY_STYLE[item.priority] ?? "bg-card text-muted"
+                      }`}
+                    >
+                      {item.priority}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-muted">
+                    {item.description}
                   </p>
                 </div>
-              </div>
-            </div>
-          ))}
-        </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <EmptyContent
+            title="Belum ada temuan insight"
+            description="Insight akan ditampilkan setelah data ulasan dan penjualan yang relevan tersedia dan berhasil dianalisis."
+          />
+        )}
+
+        {showInsightCta && (
+          <Link
+            href="/dashboard/insight"
+            className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-primary transition hover:underline"
+          >
+            Lihat insight lengkap →
+          </Link>
+        )}
       </div>
 
-      {/* ─── Recommendations Panel ─── */}
-      <div className="glass-card border border-border p-5">
-        {/* Judul dengan Tooltip */}
-        <div className="flex items-center gap-1.5 group cursor-help w-fit mb-1 relative">
-          <p className="text-sm font-bold text-foreground">Rekomendasi Aksi</p>
-          <Info size={14} className="text-muted" />
-          {/* Tooltip Content */}
-          <div className="absolute left-0 top-full mt-2 w-64 p-2.5 bg-background border border-border rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-20 pointer-events-none">
-            <p className="text-[11px] text-muted font-normal normal-case tracking-normal leading-relaxed">
-              Langkah-langkah strategis yang disarankan untuk mengatasi masalah
-              atau memaksimalkan peluang berdasarkan insight di samping.
+      <div className="min-w-0 rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5">
+        <div className="mb-4 flex items-start gap-3">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-secondary/10 text-secondary">
+            <Lightbulb size={17} />
+          </span>
+          <div>
+            <h2 className="text-sm font-semibold text-foreground">
+              Rekomendasi Aksi
+            </h2>
+            <p className="mt-1 text-xs text-muted">
+              Langkah yang dapat dipertimbangkan berdasarkan hasil analisis.
             </p>
           </div>
         </div>
 
-        <p className="text-xs text-muted mb-4">Berdasarkan analisis AI</p>
-
-        <div className="flex flex-col gap-3">
-          {insight.recommendations.map((rec, i) => (
-            <div key={i} className="flex items-start gap-3">
-              <div className="w-5 h-5 rounded-full bg-tertiary/20 text-tertiary flex items-center justify-center text-[10px] font-bold shrink-0 mt-0.5">
-                {i + 1}
+        {recommendations.length > 0 ? (
+          <div className="space-y-3">
+            {recommendations.map((recommendation, index) => (
+              <div
+                key={`${recommendation}-${index}`}
+                className="flex items-start gap-3 rounded-xl border border-border/80 bg-background/25 p-3"
+              >
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-secondary/10 text-[11px] font-bold text-secondary">
+                  {index + 1}
+                </span>
+                <p className="flex-1 text-sm leading-relaxed text-muted">
+                  {recommendation}
+                </p>
+                <CheckCircle2
+                  size={15}
+                  className="mt-0.5 shrink-0 text-secondary/70"
+                />
               </div>
-              <p className="text-sm text-muted leading-relaxed">{rec}</p>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        ) : (
+          <EmptyContent
+            title="Rekomendasi belum tersedia"
+            description="Sistem akan menyusun rekomendasi setelah temuan bisnis berhasil dihasilkan."
+          />
+        )}
+
+        {!insight && (
+          <Link
+            href="/dashboard/upload"
+            className="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold text-primary transition hover:underline"
+          >
+            Periksa dataset <ArrowUpRight size={13} />
+          </Link>
+        )}
       </div>
-    </div>
+    </section>
   );
 }

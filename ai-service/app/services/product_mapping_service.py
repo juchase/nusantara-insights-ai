@@ -33,8 +33,8 @@ _VALIDATED_MAPPING_QUERY = text('''
     SELECT m.id, m."ownerUserId", m."reviewProductId", m."salesProductId",
            m."reviewDatasetId", m."salesDatasetId", m.version,
            m."lastValidatedAt", m."lastValidatedByUserId",
-           sp."userId", sp."datasetId", sd."ownerUserId", sd.type, sd.status,
-           rp."userId", rp."datasetId", rd."ownerUserId", rd.type, rd.status
+           sp."userId", sp."datasetId", sd."ownerUserId", sd.type, sd.status, sd."rowsAccepted",
+           rp."userId", rp."datasetId", rd."ownerUserId", rd.type, rd.status, rd."rowsAccepted"
     FROM "ProductMapping" m
     JOIN "Product" sp ON sp.id=m."salesProductId"
     JOIN "Dataset" sd ON sd.id=sp."datasetId"
@@ -56,8 +56,10 @@ _VALIDATED_MAPPING_QUERY = text('''
       AND rd."ownerUserId"=rp."userId"
       AND sd.type='SALES'
       AND rd.type='REVIEW'
-      AND sd.status='PROCESSED'
-      AND rd.status='PROCESSED'
+      AND sd.status IN ('PROCESSED', 'PARTIAL')
+      AND (sd.status='PROCESSED' OR sd."rowsAccepted">0)
+      AND rd.status IN ('PROCESSED', 'PARTIAL')
+      AND (rd.status='PROCESSED' OR rd."rowsAccepted">0)
     LIMIT 2
 ''')
 
@@ -100,15 +102,15 @@ def resolve_validated_product_mapping(
     ).fetchall()
     if len(rows) > 1:
         return ProductMappingResolution(status="AMBIGUOUS")
-    if not rows or len(rows[0]) != 19:
+    if not rows or len(rows[0]) != 21:
         return ProductMappingResolution(status="NOT_FOUND")
 
     row = rows[0]
     (
         mapping_id, mapping_owner, review_product_id, mapped_sales_product_id,
         review_dataset_id, sales_dataset_id, version, validated_at, validator_id,
-        sales_owner, sales_product_dataset, sales_dataset_owner, sales_type, sales_status,
-        review_owner, review_product_dataset, review_dataset_owner, review_type, review_status,
+        sales_owner, sales_product_dataset, sales_dataset_owner, sales_type, sales_status, sales_rows_accepted,
+        review_owner, review_product_dataset, review_dataset_owner, review_type, review_status, review_rows_accepted,
     ) = row
     if not all((mapping_id, mapping_owner, review_product_id, mapped_sales_product_id,
                 review_dataset_id, sales_dataset_id, version, validated_at, validator_id)):
@@ -125,7 +127,11 @@ def resolve_validated_product_mapping(
         return ProductMappingResolution(status="NOT_FOUND")
     if sales_type != "SALES" or review_type != "REVIEW":
         return ProductMappingResolution(status="NOT_FOUND")
-    if sales_status != "PROCESSED" or review_status != "PROCESSED":
+    if sales_status not in {"PROCESSED", "PARTIAL"} or review_status not in {"PROCESSED", "PARTIAL"}:
+        return ProductMappingResolution(status="NOT_FOUND")
+    if (sales_status == "PARTIAL" and (sales_rows_accepted or 0) <= 0) or (
+        review_status == "PARTIAL" and (review_rows_accepted or 0) <= 0
+    ):
         return ProductMappingResolution(status="NOT_FOUND")
 
     return ProductMappingResolution(

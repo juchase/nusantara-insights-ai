@@ -1,6 +1,13 @@
 "use client";
 
-import { Info } from "lucide-react";
+import {
+  Activity,
+  Info,
+  ArrowUpRight,
+  CalendarDays,
+  ChartNoAxesCombined,
+} from "lucide-react";
+import Link from "next/link";
 import ForecastChartSkeleton from "@/components/dashboard/skeleton/ForecastChartSkeleton";
 import {
   buildForecastChartMetrics,
@@ -24,6 +31,8 @@ type ConfidenceContext = {
 };
 
 type ValidationMetrics = {
+  mae?: number | null;
+  rmse?: number | null;
   wape: number | null;
   n_predictions: number;
 };
@@ -75,6 +84,98 @@ function IntervalBar({
   );
 }
 
+function ReliabilityCard({
+  confidence,
+  confidenceContext,
+  validation,
+  fallbackUsed,
+  modelUsed,
+}: {
+  confidence: number | null;
+  confidenceContext?: ConfidenceContext | null;
+  validation?: ValidationMetrics | null;
+  fallbackUsed: boolean;
+  modelUsed?: string;
+}) {
+  const hasWape =
+    validation?.wape != null && Number.isFinite(Number(validation.wape));
+  const hasValidationPoints =
+    validation != null &&
+    Number.isFinite(Number(validation.n_predictions)) &&
+    Number(validation.n_predictions) > 0;
+
+  return (
+    <div className="bg-card/60 rounded-xl p-4 border border-border">
+      <div className="flex items-center gap-1.5 group cursor-help w-fit mb-1 relative">
+        <p className="text-[10px] text-muted">Reliabilitas Forecast</p>
+        <Info size={11} className="text-muted" />
+        <div className="absolute left-0 top-full mt-2 w-72 p-3 bg-background border border-border rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-30 pointer-events-none">
+          <p className="text-[11px] text-foreground font-semibold mb-1">
+            Bagaimana skor dihitung?
+          </p>
+          <p className="text-[10px] text-muted font-normal leading-relaxed">
+            Skor dihitung dari hasil validasi model menggunakan rumus max(0,
+            100 - Validation WAPE). Ini adalah indikator kesalahan relatif pada
+            data validasi, bukan probabilitas bahwa prediksi pasti benar.
+          </p>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-2xl font-bold text-foreground">
+          {confidence == null ? "Belum tersedia" : `${confidence.toFixed(1)}%`}
+        </span>
+        {confidenceContext?.label && (
+          <span
+            className={`text-xs font-semibold ${confidenceContext.color === "green" ? "text-secondary" : confidenceContext.color === "yellow" ? "text-primary" : confidenceContext.color === "red" ? "text-danger" : "text-muted"}`}
+          >
+            {confidenceContext.label}
+          </span>
+        )}
+      </div>
+
+      <p className="text-[10px] text-muted mt-2 leading-relaxed">
+        {confidenceContext?.message ??
+          "Jalankan Forecasting V2 untuk memperoleh metrik validasi."}
+      </p>
+
+      <div className="mt-3 grid grid-cols-2 gap-2">
+        <div className="rounded-lg border border-border/70 bg-background/30 px-3 py-2">
+          <p className="text-[9px] uppercase tracking-wider text-muted">
+            Validation WAPE
+          </p>
+          <p className="mt-0.5 text-xs font-semibold text-foreground">
+            {hasWape
+              ? `${Number(validation?.wape).toFixed(2)}%`
+              : "Belum tersedia"}
+          </p>
+        </div>
+        <div className="rounded-lg border border-border/70 bg-background/30 px-3 py-2">
+          <p className="text-[9px] uppercase tracking-wider text-muted">
+            Titik validasi
+          </p>
+          <p className="mt-0.5 text-xs font-semibold text-foreground">
+            {hasValidationPoints
+              ? `${Number(validation?.n_predictions).toLocaleString("id-ID")} titik`
+              : "Belum tersedia"}
+          </p>
+        </div>
+      </div>
+
+      {fallbackUsed && (
+        <p className="mt-2 text-[10px] font-semibold text-primary">
+          Status model: fallback digunakan
+        </p>
+      )}
+      {modelUsed && (
+        <p className="text-[10px] text-muted mt-1">
+          Model digunakan: {modelUsed.replace(/_/g, " ")}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function ForecastChart({
   data,
   growth,
@@ -86,6 +187,7 @@ export default function ForecastChart({
   forecastSummary,
   freq = "D",
   loading,
+  salesDatasetConnected = false,
 }: {
   data: ForecastPoint[];
   growth: number;
@@ -97,9 +199,128 @@ export default function ForecastChart({
   forecastSummary?: ForecastSummary | null;
   freq?: "D" | "W";
   loading: boolean;
+  salesDatasetConnected?: boolean;
 }) {
   if (loading) return <ForecastChartSkeleton />;
-  if (!data || data.length === 0) return null;
+  if (!data || data.length === 0)
+    return (
+      <div className="glass-card rounded-2xl border border-border p-5 sm:p-6">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-primary/20 bg-primary/10 text-primary">
+            <ChartNoAxesCombined size={18} />
+          </div>
+          <div>
+            <h2 className="text-sm font-semibold text-foreground">
+              Ringkasan permintaan
+            </h2>
+            <p className="mt-1 text-xs text-muted">
+              {salesDatasetConnected
+                ? "Dataset SALES terhubung, tetapi belum ada transaksi untuk produk ini."
+                : "Belum ada dataset penjualan yang terhubung ke produk ini."}
+            </p>
+          </div>
+        </div>
+        <p className="mt-3 text-xs leading-relaxed text-muted">
+          {salesDatasetConnected
+            ? "Periksa isi dataset dan pastikan baris transaksi sudah dipetakan ke produk yang sedang dianalisis."
+            : "Unggah dataset SALES dan hubungkan ke produk agar histori penjualan dapat ditampilkan."}
+        </p>
+        <Link
+          href="/dashboard/upload"
+          className="mt-4 inline-flex min-h-9 items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs font-semibold text-foreground transition hover:border-primary/50 hover:bg-card"
+        >
+          Periksa dataset
+          <ArrowUpRight size={14} />
+        </Link>
+      </div>
+    );
+
+  const hasForecast = data.some((point) => hasFiniteNumber(point.predicted));
+
+  if (!hasForecast) {
+    const actualPoints = data.filter((point) => hasFiniteNumber(point.actual));
+    const latestActualPoint = actualPoints[actualPoints.length - 1];
+    const latestActualDate = latestActualPoint?.date
+      ? new Date(`${latestActualPoint.date}T00:00:00`).toLocaleDateString(
+          "id-ID",
+          { day: "numeric", month: "long", year: "numeric" },
+        )
+      : null;
+
+    return (
+      <section className="glass-card-lg rounded-2xl border border-border p-5 sm:p-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-primary/20 bg-primary/10 text-primary">
+              <ChartNoAxesCombined size={18} />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-foreground">
+                Ringkasan permintaan
+              </h2>
+              <p className="mt-1 text-xs text-muted">
+                Histori penjualan tersedia, tetapi prediksi belum dibuat.
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex w-fit items-center rounded-full border border-amber-500/20 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300">
+            Menunggu Forecasting
+          </span>
+        </div>
+
+        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="rounded-xl border border-border bg-background/30 p-4">
+            <div className="flex items-center gap-2 text-xs text-muted">
+              <Activity size={14} />
+              Penjualan aktual terakhir
+            </div>
+            <p className="mt-2 text-2xl font-semibold tracking-tight text-foreground">
+              {latestActualPoint
+                ? Number(latestActualPoint.actual).toLocaleString("id-ID")
+                : "—"}
+              <span className="ml-1.5 text-xs font-normal text-muted">
+                unit
+              </span>
+            </p>
+            <p className="mt-1 text-[11px] text-muted">
+              {latestActualDate ?? "Tanggal transaksi belum tersedia"}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-border bg-background/30 p-4">
+            <div className="flex items-center gap-2 text-xs text-muted">
+              <CalendarDays size={14} />
+              Periode historis tersedia
+            </div>
+            <p className="mt-2 text-2xl font-semibold tracking-tight text-foreground">
+              {actualPoints.length.toLocaleString("id-ID")}
+              <span className="ml-1.5 text-xs font-normal text-muted">
+                titik data
+              </span>
+            </p>
+            <p className="mt-1 text-[11px] text-muted">
+              Data aktual yang berhasil dimuat untuk produk ini.
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-4 flex flex-col gap-3 rounded-xl border border-border bg-background/20 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <p className="max-w-2xl text-xs leading-relaxed text-muted">
+            Data penjualan sudah terhubung. Jalankan Forecasting V2 untuk
+            menghasilkan estimasi permintaan; ringkasan ini hanya menampilkan
+            data aktual dan tidak mengasumsikan nilai prediksi.
+          </p>
+          <Link
+            href="/dashboard/forecast"
+            className="inline-flex min-h-9 shrink-0 items-center justify-center gap-2 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-background transition hover:brightness-110"
+          >
+            Buka Forecast
+            <ArrowUpRight size={14} />
+          </Link>
+        </div>
+      </section>
+    );
+  }
 
   const {
     latestActual,
@@ -107,6 +328,7 @@ export default function ForecastChart({
     growthDisplay,
     growthColor,
     alert,
+    shouldShowAbsUnit,
   } = buildForecastChartMetrics({ data, growth, forecastSummary });
 
   const hasInterval =
@@ -141,6 +363,14 @@ export default function ForecastChart({
               rata-rata tertimbang dari 3 data terakhir.
             </p>
           </div>
+
+          <ReliabilityCard
+            confidence={confidence}
+            confidenceContext={confidenceContext}
+            validation={validation}
+            fallbackUsed={fallbackUsed}
+            modelUsed={modelUsed}
+          />
 
           <div>
             <div className="flex items-center gap-1.5 group cursor-help w-fit mb-1 relative">
@@ -239,10 +469,18 @@ export default function ForecastChart({
           </div>
         </div>
 
-        <p className="text-[10px] text-muted mt-6 leading-relaxed">
-          Estimasi menggunakan rata-rata tertimbang (Moving Average) dari data
-          penjualan terakhir karena data historis masih sangat terbatas.
-        </p>
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[10px] text-muted leading-relaxed">
+            Estimasi menggunakan rata-rata tertimbang (Moving Average) dari data
+            penjualan terakhir karena data historis masih sangat terbatas.
+          </p>
+          <Link
+            href="/dashboard/forecast"
+            className="shrink-0 text-xs font-semibold text-primary transition hover:underline"
+          >
+            Lihat detail prediksi →
+          </Link>
+        </div>
       </div>
     );
   }
@@ -272,14 +510,16 @@ export default function ForecastChart({
         <div>
           <div className="flex items-center gap-1.5 group cursor-help w-fit mb-1 relative">
             <p className="text-[10px] font-bold uppercase tracking-wider text-muted">
-              Prediksi Pertumbuhan
+              {shouldShowAbsUnit
+                ? "Perubahan vs aktual terakhir"
+                : "Prediksi pertumbuhan"}
             </p>
             <Info size={11} className="text-muted" />
             <div className="absolute left-0 top-full mt-1 w-64 p-2 bg-background border border-border rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-20 pointer-events-none">
               <p className="text-[11px] text-muted font-normal leading-relaxed">
-                Persentase kenaikan atau penurunan yang dihitung dengan
-                membandingkan titik data aktual terakhir dengan rata-rata hasil
-                ramalan AI.
+                {shouldShowAbsUnit
+                  ? "Selisih dalam unit antara rata-rata prediksi dan penjualan aktual terakhir. Nilai negatif bukan prediksi permintaan negatif."
+                  : "Persentase perubahan yang dihitung dengan membandingkan rata-rata prediksi dengan baseline penjualan historis."}
               </p>
             </div>
           </div>
@@ -298,57 +538,13 @@ export default function ForecastChart({
         </div>
 
         {/* Confidence berbasis Validation WAPE Forecasting V2 */}
-        <div className="bg-card/60 rounded-xl p-4 border border-border">
-          <div className="flex items-center gap-1.5 group cursor-help w-fit mb-1 relative">
-            <p className="text-[10px] text-muted">Reliabilitas Forecast</p>
-            <Info size={11} className="text-muted" />
-            <div className="absolute left-0 top-full mt-2 w-72 p-3 bg-background border border-border rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-30 pointer-events-none">
-              <p className="text-[11px] text-foreground font-semibold mb-1">
-                Bagaimana skor dihitung?
-              </p>
-              <p className="text-[10px] text-muted font-normal leading-relaxed">
-                Skor dihitung dari hasil validasi model menggunakan rumus max(0,
-                100 - Validation WAPE). Ini adalah indikator kesalahan relatif
-                pada data validasi, bukan probabilitas bahwa prediksi pasti
-                benar.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-2xl font-bold text-foreground">
-              {confidence == null
-                ? "Belum tersedia"
-                : `${confidence.toFixed(1)}%`}
-            </span>
-            {confidenceContext?.label && (
-              <span
-                className={`text-xs font-semibold ${confidenceContext.color === "green" ? "text-secondary" : confidenceContext.color === "yellow" ? "text-primary" : confidenceContext.color === "red" ? "text-danger" : "text-muted"}`}
-              >
-                {confidenceContext.label}
-              </span>
-            )}
-          </div>
-
-          <p className="text-[10px] text-muted mt-2 leading-relaxed">
-            {confidenceContext?.message ??
-              "Jalankan Forecasting V2 untuk memperoleh metrik validasi."}
-          </p>
-          {validation && (
-            <p className="text-[10px] text-muted mt-2">
-              {validation.wape == null
-                ? "Validation WAPE tidak tersedia"
-                : `Validation WAPE: ${validation.wape.toFixed(2)}%`}
-              {` · ${validation.n_predictions} titik validasi`}
-            </p>
-          )}
-          {modelUsed && (
-            <p className="text-[10px] text-muted mt-1">
-              Model digunakan: {modelUsed.replace(/_/g, " ")}
-              {fallbackUsed ? " (fallback)" : ""}
-            </p>
-          )}
-        </div>
+        <ReliabilityCard
+          confidence={confidence}
+          confidenceContext={confidenceContext}
+          validation={validation}
+          fallbackUsed={fallbackUsed}
+          modelUsed={modelUsed}
+        />
 
         <div className="grid grid-cols-2 gap-3">
           <div className="bg-card/60 rounded-xl p-4 border border-border">
@@ -429,15 +625,23 @@ export default function ForecastChart({
         )}
       </div>
 
-      <p className="text-[10px] text-muted mt-6 leading-relaxed">
-        Prediksi menggunakan{" "}
-        {modelUsed
-          ? modelUsed.replace(/_/g, " ") === "moving average"
-            ? "rata-rata tertimbang (Moving Average)"
-            : modelUsed.replace(/_/g, " ")
-          : "Forecasting V2"}{" "}
-        berdasarkan data historis penjualan produk ini
-      </p>
+      <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[10px] text-muted leading-relaxed">
+          Prediksi menggunakan{" "}
+          {modelUsed
+            ? modelUsed.replace(/_/g, " ") === "moving average"
+              ? "rata-rata tertimbang (Moving Average)"
+              : modelUsed.replace(/_/g, " ")
+            : "Forecasting V2"}{" "}
+          berdasarkan data historis penjualan produk ini
+        </p>
+        <Link
+          href="/dashboard/forecast"
+          className="shrink-0 text-xs font-semibold text-primary transition hover:underline"
+        >
+          Lihat detail prediksi →
+        </Link>
+      </div>
     </div>
   );
 }

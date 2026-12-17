@@ -35,6 +35,11 @@ type ProductSummary = {
   name: string;
   datasetType?: "REVIEW" | "SALES" | "LEGACY_UNCLASSIFIED" | null;
 };
+type ProductMappingSummary = {
+  status: string;
+  reviewProduct: { id: string };
+  salesProduct: { id: string };
+};
 
 const sentimentStyles: Record<string, { label: string; className: string }> = {
   positive: {
@@ -62,6 +67,7 @@ export default function ReviewsPage() {
   const [sentimentFilter, setSentimentFilter] = useState("all");
   const [productFilter, setProductFilter] = useState("all");
   const [loading, setLoading] = useState(true);
+  const [validatedMappings, setValidatedMappings] = useState<ProductMappingSummary[]>([]);
 
   useEffect(() => {
     const loadData = async () => {
@@ -75,13 +81,17 @@ export default function ReviewsPage() {
           "/api/products",
           [],
         );
-        const reviewProducts = productsRes.filter(
-          (item) => item.datasetType === "REVIEW",
-        );
+        const reviewProducts = productsRes.filter((item) => item.datasetType === "REVIEW");
         setProducts(reviewProducts);
+        const mappingsResponse = await fetch("/api/product-mappings", { cache: "no-store" });
+        const mappingsPayload = mappingsResponse.ok ? await mappingsResponse.json() : null;
+        const mappings = (Array.isArray(mappingsPayload?.data) ? mappingsPayload.data : []) as ProductMappingSummary[];
+        const activeMappings = mappings.filter((mapping) => mapping.status === "VALIDATED");
+        setValidatedMappings(activeMappings);
         const savedProductId = getSelectedProductId();
-        const initialProduct = reviewProducts.find((item) => item.id === savedProductId) ?? reviewProducts[0];
-        if (initialProduct) setProductFilter(initialProduct.id);
+        const savedMapping = activeMappings.find((mapping) => mapping.salesProduct.id === savedProductId);
+        const initialReviewId = savedMapping?.reviewProduct.id ?? reviewProducts[0]?.id;
+        if (initialReviewId) setProductFilter(initialReviewId);
       } catch (err) {
         console.error("Error loading data:", err);
       } finally {
@@ -93,8 +103,10 @@ export default function ReviewsPage() {
   }, []);
 
   useEffect(() => {
-    if (productFilter !== "all") setSelectedProductId(productFilter);
-  }, [productFilter]);
+    if (productFilter === "all") return;
+    const mapping = validatedMappings.find((item) => item.reviewProduct.id === productFilter);
+    if (mapping) setSelectedProductId(mapping.salesProduct.id);
+  }, [productFilter, validatedMappings]);
 
   const filteredReviews = useMemo(() => {
     const term = query.trim().toLowerCase();

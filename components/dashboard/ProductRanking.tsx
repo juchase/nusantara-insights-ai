@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import {
   Trophy,
   AlertTriangle,
@@ -215,14 +216,22 @@ export default function ProductRanking() {
             Perbandingan {data.total} produk berdasarkan health score
           </p>
         </div>
-        {data.total > 3 && (
-          <button
-            onClick={() => setShowModal(true)}
-            className="text-xs font-bold text-primary hover:text-primary/80 transition"
+        <div className="flex shrink-0 flex-wrap items-center gap-3">
+          {data.total > 3 && (
+            <button
+              onClick={() => setShowModal(true)}
+              className="text-xs font-bold text-primary hover:text-primary/80 transition"
+            >
+              {`Lihat semua (${data.total})`}
+            </button>
+          )}
+          <Link
+            href="/dashboard/products"
+            className="text-xs font-semibold text-primary transition hover:underline"
           >
-            {`Lihat semua (${data.total})`}
-          </button>
-        )}
+            Lihat semua produk →
+          </Link>
+        </div>
       </div>
 
       {/* Top cards */}

@@ -162,6 +162,10 @@ test("dynamic server address override is GitHub-only and cannot retarget the cli
 test("trigger proof distinguishes valid DML and catches only P0001 under rollback without EXECUTE", () => {
   assert.match(triggerProof, /current_user IS DISTINCT FROM 'nusantara_mf02_test'/);
   assert.match(triggerProof, /has_function_privilege\(current_user, 'public\.mf02_retry_actor_guard\(\)', 'EXECUTE'\)/);
+  assert.match(triggerProof, /MF02_PRODUCT_MAPPING_COLUMN_PRIVILEGE_CONTRACT_FAILED/);
+  assert.match(triggerProof, /INSERT INTO public\.\"ProductMapping\"/);
+  assert.match(triggerProof, /UPDATE public\.\"ProductMapping\"[\s\S]*?status='VALIDATED'/);
+  assert.match(triggerProof, /MF02_PRODUCT_MAPPING_TRIGGER_DML_FAILED/);
   const validDml = triggerProof.indexOf("-- Valid DML invokes the trigger and must succeed");
   const invalidDml = triggerProof.indexOf("DO $mf02_expect_invalid_retry$");
   assert.ok(validDml >= 0 && invalidDml > validDml, "valid attempt must precede the invalid manual retry");

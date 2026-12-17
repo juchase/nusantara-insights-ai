@@ -1,3 +1,4 @@
+
 fastapi
 uvicorn
 asyncpg
@@ -9,7 +10,19 @@ psycopg2-binary
 psycopg[binary]
 sastrawi
 joblib
+
+# Numerical computing - compatible with spaCy 3.7
+numpy==1.26.4
+pandas==2.2.3
+
+# Machine learning
 scikit-learn==1.8.0
-prophet
+prophet==1.6.0
+
+# NLP - pin compatible binary dependencies
 spacy==3.7.0
+thinc==8.2.4
 spacy-pkuseg
+
+# Prophet interactive plotting support
+plotly

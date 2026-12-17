@@ -6,7 +6,10 @@ import {
   applyDatasetRoleCounts,
   buildProductRoleFilters,
 } from "@/lib/product-dataset-role-counts.mjs";
-import { buildProductInsightContexts } from "@/lib/product-insight-contexts.mjs";
+import {
+  addWeeklyGenerationOptions,
+  buildProductInsightContexts,
+} from "@/lib/product-insight-contexts.mjs";
 
 export async function GET() {
   const session = await getServerSession(authOptions);
@@ -78,10 +81,14 @@ export async function GET() {
       insights?: Array<Record<string, unknown>>;
     }> = applyDatasetRoleCounts(products, reviewCounts, salesCounts);
     return NextResponse.json(productsWithRoleCounts.map((product) => {
-      const contexts = buildProductInsightContexts(
+      const persistedContexts = buildProductInsightContexts(
         product.insights ?? [],
         ownerUserId,
       );
+      const productCounts = product._count as { sales?: number } | undefined;
+      const contexts = addWeeklyGenerationOptions(persistedContexts, {
+        hasSales: product.datasetType === "SALES" && Number(productCounts?.sales ?? 0) > 0,
+      });
       return {
         ...product,
         contexts,

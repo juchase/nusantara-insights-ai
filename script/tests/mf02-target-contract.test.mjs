@@ -15,7 +15,11 @@ test("Node MF-02 suites share one exact approved target contract", () => {
   assert.ok(!MF02_INTEGRATION_TARGET.allowedObjectOwners.includes(MF02_INTEGRATION_TARGET.role));
   assert.equal(MF02_INTEGRATION_TARGET.lockFunctionOwner, "nusantara_mf02_lock_owner");
   assert.equal(MF02_INTEGRATION_TARGET.lockFunction, "public.mf02_lock_insight_inputs(jsonb)");
-  assert.ok(!MF02_INTEGRATION_TARGET.allowedObjectOwners.includes(MF02_INTEGRATION_TARGET.lockFunctionOwner));
+  assert.ok(!MF02_INTEGRATION_TARGET.allowedObjectOwners.includes(MF02_INTEGRATION_TARGET.lockFunctionOwner),
+    "the dedicated lock owner stays outside the generic object-owner allowlist and is checked by exact function ownership assertions");
+  const provisioning = read("../../script/provision-mf02-test-role.sql");
+  assert.match(provisioning, /mf02_mapping_event_stale/);
+  assert.match(provisioning, /public object owner is outside the reviewed allowlist/);
   const preflight = read("../../lib/mf02-worker-database-preflight.mjs");
   const runner = read("./run-mf02-postgresql-preflight.mjs");
   assert.match(preflight, /import \{ MF02_INTEGRATION_TARGET \} from "\.\/mf02-integration-target\.mjs"/);

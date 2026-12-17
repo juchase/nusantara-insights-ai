@@ -26,8 +26,8 @@ $$;
 BEGIN;
 INSERT INTO public."User" (id, email, name, "updatedAt")
 VALUES ('00000000-0000-4000-8000-000000000001', 'mf02-trigger-proof@example.invalid', 'MF02 trigger proof', CURRENT_TIMESTAMP);
-INSERT INTO public."Dataset" (id, "ownerUserId", type, source, "displayName", status, "updatedAt")
-VALUES ('00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001', 'REVIEW', 'mf02-trigger-proof', 'MF02 trigger proof', 'READY', CURRENT_TIMESTAMP);
+INSERT INTO public."Dataset" (id, "ownerUserId", type, source, "displayName", status, "rowsAccepted", "updatedAt")
+VALUES ('00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001', 'REVIEW', 'mf02-trigger-proof', 'MF02 trigger proof', 'PROCESSED', 1, CURRENT_TIMESTAMP);
 INSERT INTO public."Product" (id, "userId", "datasetId", name)
 VALUES ('00000000-0000-4000-8000-000000000003', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002', 'MF02 trigger proof product');
 INSERT INTO public."DatasetUploadRun" (
@@ -47,6 +47,60 @@ INSERT INTO public."DatasetProcessingStage" (
   '00000000-0000-4000-8000-000000000004', '00000000-0000-4000-8000-000000000002',
   '00000000-0000-4000-8000-000000000003', 'mf02-trigger-proof-fingerprint', 'trigger-proof-v1', CURRENT_TIMESTAMP
 );
+
+-- Product Mapping runtime permissions are column-scoped: no table-level
+-- SELECT/INSERT/UPDATE and no direct event-table read/update/delete access.
+DO $$
+BEGIN
+  IF has_table_privilege(current_user, 'public."ProductMapping"', 'SELECT')
+     OR has_table_privilege(current_user, 'public."ProductMapping"', 'INSERT')
+     OR has_table_privilege(current_user, 'public."ProductMapping"', 'UPDATE')
+     OR has_table_privilege(current_user, 'public."ProductMappingStatusEvent"', 'SELECT')
+     OR has_table_privilege(current_user, 'public."ProductMappingStatusEvent"', 'UPDATE')
+     OR has_table_privilege(current_user, 'public."ProductMappingStatusEvent"', 'DELETE')
+     OR NOT has_column_privilege(current_user, 'public."ProductMapping"', 'id', 'INSERT')
+     OR NOT has_column_privilege(current_user, 'public."ProductMapping"', 'status', 'UPDATE')
+     OR NOT has_column_privilege(current_user, 'public."ProductMappingStatusEvent"', 'reason', 'INSERT') THEN
+    RAISE EXCEPTION 'MF02_PRODUCT_MAPPING_COLUMN_PRIVILEGE_CONTRACT_FAILED';
+  END IF;
+END
+$$;
+
+INSERT INTO public."Dataset" (id, "ownerUserId", type, source, "displayName", status, "rowsAccepted", "updatedAt")
+VALUES ('00000000-0000-4000-8000-000000000008', '00000000-0000-4000-8000-000000000001', 'SALES', 'mf02-trigger-proof-sales', 'MF02 trigger proof SALES', 'PROCESSED', 1, CURRENT_TIMESTAMP);
+INSERT INTO public."Product" (id, "userId", "datasetId", name)
+VALUES ('00000000-0000-4000-8000-000000000009', '00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000008', 'MF02 trigger proof SALES product');
+INSERT INTO public."ProductMapping" (
+  id, "ownerUserId", "reviewDatasetId", "salesDatasetId", "reviewProductId", "salesProductId",
+  status, version, "createdByUserId", "updatedAt"
+) VALUES (
+  '00000000-0000-4000-8000-000000000010',
+  '00000000-0000-4000-8000-000000000001',
+  '00000000-0000-4000-8000-000000000002',
+  '00000000-0000-4000-8000-000000000008',
+  '00000000-0000-4000-8000-000000000003',
+  '00000000-0000-4000-8000-000000000009',
+  'PENDING', 1, '00000000-0000-4000-8000-000000000001', CURRENT_TIMESTAMP
+);
+SELECT set_config('app.user_id', '00000000-0000-4000-8000-000000000001', true);
+SELECT set_config('app.mapping_reason', 'MF02 disposable trigger privilege proof', true);
+UPDATE public."ProductMapping"
+SET status='VALIDATED', "updatedAt"=CURRENT_TIMESTAMP
+WHERE id='00000000-0000-4000-8000-000000000010'
+  AND "ownerUserId"='00000000-0000-4000-8000-000000000001';
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public."ProductMapping"
+    WHERE id='00000000-0000-4000-8000-000000000010'
+      AND status='VALIDATED' AND version=2
+      AND "lastValidatedByUserId"='00000000-0000-4000-8000-000000000001'
+      AND "lastValidatedAt" IS NOT NULL
+  ) THEN
+    RAISE EXCEPTION 'MF02_PRODUCT_MAPPING_TRIGGER_DML_FAILED';
+  END IF;
+END
+$$;
 
 -- Valid DML invokes the trigger and must succeed without runtime EXECUTE.
 INSERT INTO public."DatasetProcessingStageAttempt" (

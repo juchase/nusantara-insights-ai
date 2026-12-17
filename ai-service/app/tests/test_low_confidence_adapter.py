@@ -152,7 +152,7 @@ class LowConfidenceAdapterTests(unittest.TestCase):
 
     def test_unprocessed_sales_dataset_is_rejected_before_keyword_update(self):
         dataset_not_ready = CanonicalInsightError(
-            "SALES_DATASET_NOT_READY", "Dataset SALES harus berstatus PROCESSED", 409
+            "SALES_DATASET_NOT_READY", "Dataset SALES harus PROCESSED atau PARTIAL dengan baris diterima", 409
         )
         with patch.object(low_confidence, "SessionLocal", return_value=self.session), \
              patch.object(low_confidence, "get_lowest_confidence_products", return_value=self.products), \
@@ -178,7 +178,7 @@ class LowConfidenceAdapterTests(unittest.TestCase):
         with patch.object(
             low_confidence.SqlAlchemyInsightRepository,
             "get_sales_product",
-            return_value=("sales-1", "Produk", "owner-1", "SALES", "dataset-1", "dataset-1", "owner-1", "PROCESSED"),
+            return_value=("sales-1", "Produk", "owner-1", "SALES", "dataset-1", "dataset-1", "owner-1", "PROCESSED", 10),
         ) as lookup:
             low_confidence._require_processed_sales_dataset(self.session, "sales-1", "owner-1")
         lookup.assert_called_once_with(self.session, "sales-1", "owner-1")
@@ -187,7 +187,7 @@ class LowConfidenceAdapterTests(unittest.TestCase):
         with patch.object(
             low_confidence.SqlAlchemyInsightRepository,
             "get_sales_product",
-            return_value=("sales-1", "Produk", "owner-1", "SALES", "dataset-1", "dataset-1", "owner-1", "PROCESSING"),
+            return_value=("sales-1", "Produk", "owner-1", "SALES", "dataset-1", "dataset-1", "owner-1", "PROCESSING", 0),
         ):
             with self.assertRaises(CanonicalInsightError) as raised:
                 low_confidence._require_processed_sales_dataset(self.session, "sales-1", "owner-1")
@@ -200,7 +200,7 @@ class LowConfidenceAdapterTests(unittest.TestCase):
             ("sales-2", "Produk 2", 13.0),
         ]
         dataset_not_ready = CanonicalInsightError(
-            "SALES_DATASET_NOT_READY", "Dataset SALES harus berstatus PROCESSED", 409
+            "SALES_DATASET_NOT_READY", "Dataset SALES harus PROCESSED atau PARTIAL dengan baris diterima", 409
         )
         with patch.object(low_confidence, "SessionLocal", return_value=self.session), \
              patch.object(low_confidence, "get_lowest_confidence_products", return_value=products), \

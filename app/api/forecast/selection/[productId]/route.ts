@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/app/api/auth/[...nextauth]/route";
 import { prisma } from "@/lib/prisma";
-import { buildForecastSelectionView } from "@/lib/forecast-selection-view.mjs";
+import { resolveForecastReliability } from "@/lib/forecast-reliability";
 
 export async function GET(request: NextRequest, context: { params: Promise<{ productId: string }> }) {
   const session = await getServerSession(authOptions);
@@ -14,10 +14,11 @@ export async function GET(request: NextRequest, context: { params: Promise<{ pro
   const product = await prisma.product.findFirst({ where: { id: productId, userId: session.user.id, dataset: { type: "SALES" } }, select: { id: true } });
   if (!product) return NextResponse.json({ error: "Produk tidak ditemukan" }, { status: 404 });
 
-  const [selection, latestPrediction] = await Promise.all([
-    prisma.forecastModelSelection.findUnique({ where: { productId_frequency: { productId, frequency } } }),
-    prisma.prediction.findFirst({ where: { productId, freq: frequency }, orderBy: [{ createdAt: "desc" }, { predictionDate: "desc" }] }),
-  ]);
+  const latestPrediction = await prisma.prediction.findFirst({
+    where: { productId, freq: frequency },
+    orderBy: [{ createdAt: "desc" }, { predictionDate: "desc" }],
+  });
+  const reliability = await resolveForecastReliability(productId, frequency, latestPrediction);
 
-  return NextResponse.json(buildForecastSelectionView(selection, latestPrediction, frequency));
+  return NextResponse.json(reliability);
 }

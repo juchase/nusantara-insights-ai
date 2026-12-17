@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "../../auth/[...nextauth]/route";
 import { prisma } from "@/lib/prisma";
 import { isEligibleProductMappingPair } from "@/lib/product-mapping-policy.mjs";
+import { enqueueSalesDownstreamStages } from "@/lib/sales-downstream-stage.mjs";
 
 const allowedTransitions = new Set(["VALIDATED", "REJECTED", "REVOKED"]);
 
@@ -51,32 +52,65 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ m
         const current = await tx.productMapping.findFirst({
           where: { id: mappingId, ownerUserId: session.user.id },
           include: {
-            reviewProduct: { select: { id: true, userId: true, datasetId: true, dataset: { select: { id: true, ownerUserId: true, type: true, status: true } } } },
-            salesProduct: { select: { id: true, userId: true, datasetId: true, dataset: { select: { id: true, ownerUserId: true, type: true, status: true } } } },
+            reviewProduct: { select: { id: true, name: true, externalProductKey: true, userId: true, datasetId: true, dataset: { select: { id: true, ownerUserId: true, type: true, status: true, rowsAccepted: true } } } },
+            salesProduct: { select: { id: true, name: true, externalProductKey: true, userId: true, datasetId: true, dataset: { select: { id: true, ownerUserId: true, type: true, status: true, rowsAccepted: true } } } },
           },
         });
         if (!current ||
           current.reviewDatasetId !== current.reviewProduct.datasetId ||
           current.salesDatasetId !== current.salesProduct.datasetId ||
           !isEligibleProductMappingPair(current.reviewProduct, current.salesProduct, session.user.id)) {
-          throw new Error("MF02_MAPPING_DATASET_NOT_READY");
+          const identityMismatch = current &&
+            current.reviewProduct.userId === session.user.id &&
+            current.salesProduct.userId === session.user.id &&
+            current.reviewProduct.dataset?.type === "REVIEW" &&
+            current.salesProduct.dataset?.type === "SALES" &&
+            current.reviewProduct.dataset?.ownerUserId === session.user.id &&
+            current.salesProduct.dataset?.ownerUserId === session.user.id &&
+            ["PROCESSED", "PARTIAL"].includes(current.reviewProduct.dataset?.status ?? "") &&
+            ["PROCESSED", "PARTIAL"].includes(current.salesProduct.dataset?.status ?? "");
+          throw new Error(identityMismatch ? "MF02_MAPPING_PRODUCT_MISMATCH" : "MF02_MAPPING_DATASET_NOT_READY");
         }
       }
 
       await tx.$queryRaw`SELECT set_config('app.user_id', ${session.user.id}, true)`;
       await tx.$queryRaw`SELECT set_config('app.mapping_reason', ${reason}, true)`;
-      return tx.productMapping.update({
+      const updatedMapping = await tx.productMapping.update({
         where: { id_ownerUserId: { id: mappingId, ownerUserId: session.user.id } },
         data: { status: status as "VALIDATED" | "REJECTED" | "REVOKED" },
       });
+
+      let insightStageId: string | null = null;
+      let insightStageStatus: string | null = null;
+      if (status === "VALIDATED") {
+        const uploadRun = await tx.datasetUploadRun.findUnique({
+          where: { datasetId_ownerUserId: { datasetId: updatedMapping.salesDatasetId, ownerUserId: session.user.id } },
+          select: { id: true, status: true },
+        });
+        if (uploadRun?.status === "COMPLETED") {
+          const stages = await enqueueSalesDownstreamStages(tx, {
+            uploadRunId: uploadRun.id,
+            ownerUserId: session.user.id,
+            productIds: [updatedMapping.salesProductId],
+          });
+          const insightStage = stages.find((stage) => stage.stageType === "INSIGHT");
+          insightStageId = insightStage?.id ?? null;
+          insightStageStatus = insightStage?.status ?? null;
+        }
+      }
+
+      return { mapping: updatedMapping, insightStageId, insightStageStatus };
     });
-    return NextResponse.json({ data: mapping });
+    return NextResponse.json({ data: mapping.mapping, downstream: { insightStageId: mapping.insightStageId, insightStageStatus: mapping.insightStageStatus } });
   } catch (error: unknown) {
     if (error instanceof Error && error.message === "MF02_MAPPING_NOT_FOUND") {
       return NextResponse.json({ error: "Mapping tidak ditemukan" }, { status: 404 });
     }
+    if (error instanceof Error && error.message === "MF02_MAPPING_PRODUCT_MISMATCH") {
+      return NextResponse.json({ error: "Mapping ditolak: produk REVIEW dan SALES tidak cocok berdasarkan kunci produk eksternal atau nama produk." }, { status: 409 });
+    }
     if (error instanceof Error && error.message === "MF02_MAPPING_DATASET_NOT_READY") {
-      return NextResponse.json({ error: "Mapping hanya dapat divalidasi jika kedua Dataset masih PROCESSED dan sesuai tipe/owner" }, { status: 409 });
+      return NextResponse.json({ error: "Mapping hanya dapat divalidasi jika kedua Dataset PROCESSED atau PARTIAL dengan baris diterima dan sesuai tipe/owner" }, { status: 409 });
     }
     const code = errorCode(error);
     if (code === "P2025") return NextResponse.json({ error: "Mapping tidak ditemukan" }, { status: 404 });

@@ -6,8 +6,10 @@ import InsightPanel from "@/components/dashboard/InsightPanel";
 import RiskOverview from "@/components/dashboard/RiskOverview";
 import SentimentTrendCard from "@/components/dashboard/SentimentTrendCard";
 import { safeFetch } from "@/lib/safe-fetch";
+import { getSelectedProductId, setSelectedProductId } from "@/lib/product-selection";
 import { InsightResponse } from "@/types/insight";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, Sparkles } from "lucide-react";
+import { resolveInsightNarrative } from "@/lib/insight-narrative.mjs";
 import { normalizeInsightGenerationRequest } from "@/lib/insight-generation-request.mjs";
 import {
   buildInsightDiscoveryUrl,
@@ -23,7 +25,7 @@ type ProductContext = {
   freq?: "D" | "W" | null;
   scope: string;
   productMappingId?: string | null;
-  provenance?: { reviewDatasetId?: string | null } | null;
+  provenance?: { reviewDatasetId?: string | null; reviewProductId?: string | null } | null;
 };
 type Product = { id: string; name: string; datasetType?: string | null; contexts?: ProductContext[] };
 const EMPTY_PRODUCT_CONTEXTS: ProductContext[] = [];
@@ -84,6 +86,8 @@ export default function InsightPage() {
     insightResponseMatchesContext(insight, selectedReaderContext)
     ? insight
     : null;
+  const narrative = resolveInsightNarrative(visibleInsight);
+  const analyzedProductName = selectedProductData?.name ?? "-";
 
   // ── Baca Insight hanya dengan konteks eksplisit ──
   const fetchInsightFromDB = useCallback(async (
@@ -260,36 +264,11 @@ export default function InsightPage() {
         const productData = productResponse.ok ? await productResponse.json() as Product[] : [];
         const salesProducts = productData.filter((product) => product.datasetType === "SALES");
         setProducts(salesProducts);
-        const initialProduct = salesProducts[0]?.id ?? "";
-        setSelectedProduct(initialProduct);
+        const savedProductId = getSelectedProductId();
+        const initialProduct = salesProducts.find((product) => product.id === savedProductId) ?? salesProducts[0];
+        setSelectedProduct(initialProduct?.id ?? "");
+        if (initialProduct) setSelectedProductId(initialProduct.id);
         await loadValidatedMappings();
-        const analytics = salesProducts.length > 0
-          ? await safeFetch<DashboardAnalyticsResponse>(
-              `/api/dashboard-analytics?productId=${encodeURIComponent(salesProducts[0].id)}`,
-              {
-                totalReviews: 0,
-                totalProducts: salesProducts.length,
-                avgRating: 0,
-                sentimentStats: { positive: 0, neutral: 0, negative: 0 },
-              },
-            )
-          : {
-              totalReviews: 0,
-              totalProducts: 0,
-              avgRating: 0,
-              sentimentStats: { positive: 0, neutral: 0, negative: 0 },
-            };
-
-        setStats({
-          totalReviews: analytics.totalReviews || 0,
-          totalProducts: analytics.totalProducts || 0,
-          avgRating: Math.round((analytics.avgRating || 0) * 10) / 10,
-          sentimentStats: analytics.sentimentStats || {
-            positive: 0,
-            neutral: 0,
-            negative: 0,
-          },
-        });
       } catch (error) {
         setProducts([]);
         setSelectedProduct("");
@@ -302,6 +281,36 @@ export default function InsightPage() {
   }, [loadValidatedMappings]);
 
   const selectedMappings = validatedMappings.filter((mapping) => mapping.salesProduct.id === selectedProduct);
+  const selectedReviewProductId = selectedMappings.length === 1
+    ? selectedMappings[0].reviewProduct.id
+    : selectedMappings.find((mapping) => mapping.id === selectedMappingId)?.reviewProduct.id ?? null;
+
+  useEffect(() => {
+    let active = true;
+    const loadReviewAnalytics = async () => {
+      if (!selectedReviewProductId) {
+        setStats({ totalReviews: 0, avgRating: 0, totalProducts: products.length, sentimentStats: { positive: 0, neutral: 0, negative: 0 } });
+        return;
+      }
+      const analytics = await safeFetch<DashboardAnalyticsResponse>(
+        `/api/dashboard-analytics?productId=${encodeURIComponent(selectedReviewProductId)}`,
+        { totalReviews: 0, totalProducts: products.length, avgRating: 0, sentimentStats: { positive: 0, neutral: 0, negative: 0 } },
+      );
+      if (!active) return;
+      setStats({
+        totalReviews: analytics.totalReviews ?? 0,
+        totalProducts: analytics.totalProducts ?? products.length,
+        avgRating: Math.round((analytics.avgRating ?? 0) * 10) / 10,
+        sentimentStats: analytics.sentimentStats ?? { positive: 0, neutral: 0, negative: 0 },
+      });
+    };
+    void loadReviewAnalytics();
+    return () => { active = false; };
+  }, [selectedReviewProductId, products.length]);
+
+  useEffect(() => {
+    if (selectedProduct) setSelectedProductId(selectedProduct);
+  }, [selectedProduct]);
 
   useEffect(() => {
     setSelectedMappingId((current) => selectedMappings.some((mapping) => mapping.id === current)
@@ -494,6 +503,59 @@ export default function InsightPage() {
         )}
       </section>
 
+      <section className="glass-card rounded-2xl border border-border p-4 sm:p-5" aria-live="polite">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-tertiary/10 text-tertiary">
+              <Sparkles size={17} />
+            </span>
+            <div>
+              <h2 className="text-sm font-semibold text-foreground">
+                Ringkasan Eksekutif AI
+              </h2>
+              <p className="mt-1 text-xs text-muted">
+                Narasi hasil analisis untuk produk {analyzedProductName}.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full border border-border bg-background/40 px-2.5 py-1 text-[10px] font-medium text-muted">
+              Status narasi: {loading ? "Memuat" : narrative.statusLabel}
+            </span>
+            {visibleInsight && (
+              <span
+                className={`rounded-full px-2.5 py-1 text-[10px] font-medium ${
+                  narrative.llm_used
+                    ? "bg-tertiary/10 text-tertiary"
+                    : narrative.available
+                      ? "bg-secondary/10 text-secondary"
+                      : "border border-border bg-background/40 text-muted"
+                }`}
+              >
+                {narrative.sourceLabel}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {loading ? (
+          <p className="mt-4 text-sm text-muted">Memuat narasi AI…</p>
+        ) : !visibleInsight ? (
+          <p className="mt-4 text-sm text-muted">
+            {readerError || "Narasi AI belum tersedia untuk produk dan konteks ini."}
+          </p>
+        ) : narrative.available ? (
+          <p className="mt-4 whitespace-pre-line text-sm leading-relaxed text-foreground/90">
+            {narrative.text}
+          </p>
+        ) : (
+          <p className="mt-4 text-sm text-muted">
+            Narasi AI belum tersedia untuk produk dan konteks ini. Jalankan
+            Generate Ulang untuk membuat ringkasan baru.
+          </p>
+        )}
+      </section>
+
       <InsightCard
         insight={visibleInsight}
         products={products}
@@ -505,6 +567,7 @@ export default function InsightPage() {
           setGenerationError("");
         }}
         loading={loading}
+        reviewAvailable={selectedMappings.length > 0}
       />
 
       <InsightPanel

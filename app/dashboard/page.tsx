@@ -17,21 +17,18 @@ import RiskOverview from "@/components/dashboard/RiskOverview";
 import SentimentTrendCard from "@/components/dashboard/SentimentTrendCard";
 import { mergeForecastData } from "@/lib/mergeForecastData";
 import {
-  getSelectedProductId,
-  setSelectedProductId,
-} from "@/lib/product-selection";
-import {
   buildInsightReadUrl,
   getInsightContextKey,
   insightContextLabel,
   insightResponseMatchesContext,
   resolveDashboardInsightContext,
 } from "@/lib/dashboard-insight-context.mjs";
-import { Loader2 } from "lucide-react";
+import { Activity, Loader2 } from "lucide-react";
 
 type ProductInsightContext = {
   frequency?: "D" | "W" | null;
   freq?: "D" | "W" | null;
+  generationId?: string | null;
   scope: string;
   productMappingId?: string | null;
   provenance?: {
@@ -64,6 +61,20 @@ type ForecastSummary = {
   upper: number;
 };
 
+type ForecastValidation = {
+  mae: number | null;
+  rmse: number | null;
+  wape: number | null;
+  n_predictions: number;
+};
+
+type ForecastConfidence = {
+  score: number | null;
+  label: string;
+  message: string;
+  color: "green" | "yellow" | "red" | "gray";
+};
+
 type SentimentTimelinePoint = { date: string; total: number };
 
 type DashboardAnalyticsResponse = {
@@ -74,6 +85,79 @@ type DashboardAnalyticsResponse = {
   avgRating?: number;
   sentimentStats?: { positive: number; neutral: number; negative: number };
 };
+
+
+type SavedDashboardSelection = {
+  productId: string;
+  frequency: "D" | "W";
+  scope: "SALES_ONLY" | "MAPPED_COMBINED";
+  productMappingId: string | null;
+};
+
+function contextSelection(
+  productId: string,
+  context: ProductInsightContext,
+): SavedDashboardSelection | null {
+  const frequency = context.frequency ?? context.freq;
+  if (!productId || (frequency !== "D" && frequency !== "W")) return null;
+  if (context.scope !== "SALES_ONLY" && context.scope !== "MAPPED_COMBINED") return null;
+  const productMappingId = context.productMappingId ?? null;
+  if (context.scope === "MAPPED_COMBINED" && !productMappingId) return null;
+  return { productId, frequency, scope: context.scope, productMappingId };
+}
+
+function savedSelectionMatches(
+  productId: string,
+  context: ProductInsightContext,
+  saved: SavedDashboardSelection | null,
+): boolean {
+  const candidate = contextSelection(productId, context);
+  return Boolean(candidate && saved &&
+    candidate.productId === saved.productId &&
+    candidate.frequency === saved.frequency &&
+    candidate.scope === saved.scope &&
+    candidate.productMappingId === saved.productMappingId);
+}
+
+function readDashboardSelection(userId: string): SavedDashboardSelection | null {
+  if (typeof window === "undefined") return null;
+  const params = new URLSearchParams(window.location.search);
+  const productId = params.get("productId");
+  const frequency = params.get("frequency");
+  const scope = params.get("scope");
+  const productMappingId = params.get("productMappingId");
+  if (productId && (frequency === "D" || frequency === "W") &&
+      (scope === "SALES_ONLY" || scope === "MAPPED_COMBINED") &&
+      (scope === "SALES_ONLY" ? !productMappingId : Boolean(productMappingId))) {
+    return { productId, frequency, scope, productMappingId };
+  }
+  try {
+    const raw = window.sessionStorage.getItem(`nusantara-insight:dashboard-context:${userId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedDashboardSelection;
+    if (typeof parsed.productId === "string" &&
+        (parsed.frequency === "D" || parsed.frequency === "W") &&
+        (parsed.scope === "SALES_ONLY" || parsed.scope === "MAPPED_COMBINED") &&
+        (parsed.scope === "SALES_ONLY" ? parsed.productMappingId === null : typeof parsed.productMappingId === "string")) {
+      return parsed;
+    }
+  } catch { /* Storage may be unavailable or malformed. */ }
+  return null;
+}
+
+function defaultContext(contexts: ProductInsightContext[]): ProductInsightContext | null {
+  const preference = [
+    (item: ProductInsightContext) => (item.frequency ?? item.freq) === "D" && item.scope === "MAPPED_COMBINED",
+    (item: ProductInsightContext) => (item.frequency ?? item.freq) === "D" && item.scope === "SALES_ONLY",
+    (item: ProductInsightContext) => (item.frequency ?? item.freq) === "W" && item.scope === "MAPPED_COMBINED",
+    (item: ProductInsightContext) => (item.frequency ?? item.freq) === "W" && item.scope === "SALES_ONLY",
+  ];
+  for (const matches of preference) {
+    const found = contexts.find(matches);
+    if (found) return found;
+  }
+  return null;
+}
 
 export default function DashboardPage() {
   const { data: session, status } = useSession();
@@ -90,7 +174,8 @@ export default function DashboardPage() {
   const [insight, setInsight] = useState<InsightResponse | null>(null);
   const [selectedContextKey, setSelectedContextKey] = useState("");
   const [insightError, setInsightError] = useState("");
-  const [loadedInsightContextKey, setLoadedInsightContextKey] = useState("");
+  const [forecastRefreshKey, setForecastRefreshKey] = useState(0);
+  const [, setLoadedInsightContextKey] = useState("");
 
   const [, setAnalyticsLoading] = useState(true);
   const [forecastLoading, setForecastLoading] = useState(true);
@@ -98,6 +183,8 @@ export default function DashboardPage() {
   const [complaintsLoading, setComplaintsLoading] = useState(true);
 
   const [confidence, setConfidence] = useState<number | null>(null);
+  const [validation, setValidation] = useState<ForecastValidation | null>(null);
+  const [fallbackUsed, setFallbackUsed] = useState(false);
   const [forecastSummary, setForecastSummary] =
     useState<ForecastSummary | null>(null);
   const [stats, setStats] = useState({
@@ -158,11 +245,18 @@ export default function DashboardPage() {
         setProducts(data);
         const salesData = data.filter((item) => item.datasetType === "SALES");
         if (salesData.length > 0) {
-          const savedProductId = getSelectedProductId();
+          const saved = readDashboardSelection(session?.user?.id ?? "");
           const initialProduct =
-            salesData.find((item) => item.id === savedProductId) ??
+            salesData.find((item) => item.id === saved?.productId) ??
             salesData[0];
           setSelectedProduct(initialProduct.id);
+          const matchingContext = saved?.productId === initialProduct.id
+            ? initialProduct.contexts?.find((item) => savedSelectionMatches(initialProduct.id, item, saved))
+            : null;
+          const initialContext = matchingContext ?? defaultContext(initialProduct.contexts ?? []);
+          setSelectedContextKey(
+            initialContext ? getInsightContextKey(initialProduct.id, initialContext) ?? "" : "",
+          );
         } else {
           setSelectedProduct("");
           setAnalyticsLoading(false);
@@ -184,8 +278,20 @@ export default function DashboardPage() {
   }, [session]);
 
   useEffect(() => {
-    if (selectedProduct) setSelectedProductId(selectedProduct);
-  }, [selectedProduct]);
+    if (!selectedProduct || !session?.user?.id || !selectedContext) return;
+    const selection = contextSelection(selectedProduct, selectedContext);
+    if (!selection) return;
+    const storageKey = `nusantara-insight:dashboard-context:${session.user.id}`;
+    try { window.sessionStorage.setItem(storageKey, JSON.stringify(selection)); } catch { /* Storage is optional. */ }
+    const params = new URLSearchParams(window.location.search);
+    params.set("productId", selection.productId);
+    params.set("frequency", selection.frequency);
+    params.set("scope", selection.scope);
+    if (selection.productMappingId) params.set("productMappingId", selection.productMappingId);
+    else params.delete("productMappingId");
+    const nextUrl = `${window.location.pathname}?${params.toString()}`;
+    window.history.replaceState(window.history.state, "", nextUrl);
+  }, [selectedProduct, selectedContext, session?.user?.id]);
 
   // ── ANALYTICS ─────────────────────────────────────────────────────────────
   // ── ANALYTICS ─────────────────────────────────────────────────────────────
@@ -259,9 +365,6 @@ export default function DashboardPage() {
       );
       setForecastSummary(null);
       setGrowth(0);
-      setConfidence(null);
-      setConfidenceContext(null);
-      setModelUsed("");
       setLoadedInsightContextKey("");
       return;
     }
@@ -274,10 +377,45 @@ export default function DashboardPage() {
         setInsight(null);
         setForecastSummary(null);
         setGrowth(0);
-        setConfidence(null);
-        setConfidenceContext(null);
-        setModelUsed("");
         setLoadedInsightContextKey("");
+
+        // Synthetic weekly options are generated lazily. The API first creates
+        // a W forecast, then persists the matching W Insight. Refresh products
+        // afterward so the option becomes a persisted context, not a placeholder.
+        if (
+          selectedContext.frequency === "W" &&
+          !selectedContext.generationId
+        ) {
+          const generationResponse = await fetch(
+            `/api/insights/${encodeURIComponent(selectedProduct)}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                frequency: "W",
+                scope: selectedContext.scope,
+                ...(selectedContext.productMappingId
+                  ? { productMappingId: selectedContext.productMappingId }
+                  : {}),
+              }),
+              signal: controller.signal,
+            },
+          );
+          const generationPayload = await generationResponse.json().catch(() => null);
+          if (!generationResponse.ok) {
+            setInsightError(
+              generationPayload?.error ||
+                "Insight mingguan tidak dapat dibuat.",
+            );
+            return;
+          }
+          const refreshedProducts = await safeFetch<Product[]>("/api/products", []);
+          if (controller.signal.aborted) return;
+          setProducts(refreshedProducts);
+          setForecastRefreshKey((current) => current + 1);
+          return;
+        }
+
         const response = await fetch(
           buildInsightReadUrl(selectedProduct, selectedContext),
           {
@@ -321,9 +459,8 @@ export default function DashboardPage() {
           return;
         }
         setInsight({
-          executive_summary:
-            insightData.executive_summary || "Belum ada ringkasan.",
-          summary: insightData.summary || "Belum ada insight AI.",
+          executive_summary: insightData.executive_summary ?? "",
+          summary: insightData.summary ?? "",
           health_score: insightData.health_score ?? null,
           health_label: insightData.health_label || "Belum dianalisis",
           insights: insightData.insights || [],
@@ -348,9 +485,6 @@ export default function DashboardPage() {
         }
         const growthPct = insightData.metrics?.growth_percentage ?? 0;
         setGrowth(growthPct);
-        setConfidence(insightData.confidence ?? null);
-        setConfidenceContext(insightData.confidence_context ?? null);
-        setModelUsed(insightData.modelVersion || "prophet");
       } catch (error) {
         if (!controller.signal.aborted) {
           setInsightError(
@@ -373,11 +507,20 @@ export default function DashboardPage() {
     selectedContext,
   ]);
 
-  // ── FORECAST ──────────────────────────────────────────────────────────────
+  // ── SALES + FORECAST DATA ─────────────────────────────────────────────────
+  // Data SALES harus tetap ditampilkan meskipun produk belum memiliki konteks
+  // REVIEW/Insight. Endpoint predictions juga mengembalikan histori penjualan,
+  // sehingga dashboard dapat menampilkan Ringkasan Permintaan dari data aktual.
   useEffect(() => {
-    if (!selectedProduct || !session) return;
-    if (!selectedContext || loadedInsightContextKey !== effectiveContextKey) {
+    if (!session) return;
+
+    if (!selectedProduct) {
       setForecastData([]);
+      setConfidence(null);
+      setConfidenceContext(null);
+      setValidation(null);
+      setFallbackUsed(false);
+      setModelUsed("");
       setForecastLoading(false);
       return;
     }
@@ -387,35 +530,94 @@ export default function DashboardPage() {
       try {
         setForecastLoading(true);
         setForecastData([]);
+
+        // Jika belum ada konteks Insight, gunakan frekuensi harian untuk
+        // membaca histori SALES. Prediksi tersimpan tetap opsional.
+        const frequency = selectedContext ? selectedContext.frequency : "D";
         const response = await fetch(
-          `/api/predictions/${encodeURIComponent(selectedProduct)}?freq=${selectedContext.frequency}`,
+          `/api/predictions/${encodeURIComponent(selectedProduct)}?freq=${frequency}`,
           { cache: "no-store", signal: controller.signal },
         );
-        const forecast = response.ok
-          ? await response.json()
-          : { sales: [], predictions: [] };
+
+        if (!response.ok) {
+          throw new Error("Data penjualan produk tidak dapat dimuat.");
+        }
+
+        const forecast = await response.json() as {
+          sales?: unknown[];
+          predictions?: unknown[];
+          confidence?: ForecastConfidence | null;
+          validation?: ForecastValidation | null;
+          model_used?: string | null;
+          fallback_used?: boolean;
+        };
+        if (controller.signal.aborted) return;
+
         setForecastData(
           mergeForecastData(
-            forecast.sales,
-            forecast.predictions,
+            Array.isArray(forecast.sales) ? forecast.sales : [],
+            Array.isArray(forecast.predictions) ? forecast.predictions : [],
           ) as ForecastPoint[],
         );
-        setModelUsed((current) => current || "prophet");
-      } catch {
-        if (!controller.signal.aborted) setForecastData([]);
+
+        const forecastConfidence = forecast.confidence;
+        setConfidence(
+          typeof forecastConfidence?.score === "number" &&
+            Number.isFinite(forecastConfidence.score)
+            ? forecastConfidence.score
+            : null,
+        );
+        setConfidenceContext(
+          forecastConfidence?.label && forecastConfidence?.message
+            ? {
+                label: forecastConfidence.label,
+                message: forecastConfidence.message,
+                color: forecastConfidence.color ?? "gray",
+              }
+            : null,
+        );
+        const rawValidation = forecast.validation;
+        setValidation(
+          rawValidation
+            ? {
+                mae: typeof rawValidation.mae === "number" ? rawValidation.mae : null,
+                rmse: typeof rawValidation.rmse === "number" ? rawValidation.rmse : null,
+                wape:
+                  typeof rawValidation.wape === "number" &&
+                  Number.isFinite(rawValidation.wape)
+                    ? rawValidation.wape
+                    : null,
+                n_predictions:
+                  typeof rawValidation.n_predictions === "number" &&
+                  Number.isFinite(rawValidation.n_predictions)
+                    ? rawValidation.n_predictions
+                    : 0,
+              }
+            : null,
+        );
+        setFallbackUsed(Boolean(forecast.fallback_used));
+        setModelUsed(typeof forecast.model_used === "string" ? forecast.model_used : "");
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          console.error(
+            "Error fetching dashboard sales and forecast data:",
+            error,
+          );
+          setForecastData([]);
+          setConfidence(null);
+          setConfidenceContext(null);
+          setValidation(null);
+          setFallbackUsed(false);
+          setModelUsed("");
+        }
       } finally {
         if (!controller.signal.aborted) setForecastLoading(false);
       }
     };
+
     loadForecast();
     return () => controller.abort();
-  }, [
-    selectedProduct,
-    session,
-    selectedContext,
-    effectiveContextKey,
-    loadedInsightContextKey,
-  ]);
+  }, [selectedProduct, session, selectedContext?.frequency, forecastRefreshKey]);
 
   // ── COMPLAINTS ────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -497,14 +699,31 @@ export default function DashboardPage() {
         selectedProduct={selectedProduct}
         onProductChange={(productId) => {
           setSelectedProduct(productId);
-          setSelectedContextKey("");
+          const product = products.find((item) => item.id === productId);
+          const preferred = defaultContext(product?.contexts ?? []);
+          setSelectedContextKey(preferred ? getInsightContextKey(productId, preferred) ?? "" : "");
           setInsightError("");
         }}
         loading={!productsLoaded || insightLoading}
+        reviewAvailable={selectableContexts.some(
+          (context) => context.scope === "MAPPED_COMBINED",
+        )}
       />
 
-      <section className="glass-card space-y-2 rounded-xl border border-border p-4">
-        <h2 className="text-sm font-semibold">Konteks Insight dan Forecast</h2>
+      <section className="space-y-3 rounded-2xl border border-border bg-card p-4 shadow-sm sm:p-5">
+        <div className="flex items-center gap-2">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-tertiary/10 text-tertiary">
+            <Activity size={15} />
+          </div>
+          <div>
+            <h2 className="text-sm font-semibold text-foreground">
+              Konteks analisis
+            </h2>
+            <p className="text-xs text-muted">
+              Sumber data yang digunakan untuk Insight dan Forecast.
+            </p>
+          </div>
+        </div>
         {!selectedProduct ? (
           <p className="text-sm text-muted">
             Pilih Product SALES untuk melihat konteks analisis.
@@ -572,6 +791,7 @@ export default function DashboardPage() {
         avgRating={stats.avgRating}
         totalProducts={stats.totalProducts}
         loading={insightLoading}
+        showInsightCta
       />
 
       {forecastDataAgeDays !== null && forecastDataAgeDays > 30 && (
@@ -609,10 +829,13 @@ export default function DashboardPage() {
           growth={growth}
           confidence={confidence}
           confidenceContext={confidenceContext}
+          validation={validation}
+          fallbackUsed={fallbackUsed}
           modelUsed={modelUsed}
           forecastSummary={forecastSummary}
           freq={freq}
           loading={forecastLoading}
+          salesDatasetConnected={selectedProductData?.datasetType === "SALES"}
         />
       </div>
 

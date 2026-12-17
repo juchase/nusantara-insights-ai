@@ -400,7 +400,8 @@ class SqlAlchemyInsightRepository:
                        p."datasetId" AS "datasetId",
                        d.id AS "joinedDatasetId",
                        d."ownerUserId" AS "datasetOwnerUserId",
-                       d.status::text AS "datasetStatus"
+                       d.status::text AS "datasetStatus",
+                       d."rowsAccepted" AS "datasetRowsAccepted"
                 FROM "Product" p
                 JOIN "Dataset" d ON d.id=p."datasetId" AND d."ownerUserId"=p."userId"
                 WHERE p.id=:product_id AND p."userId"=:owner_user_id
@@ -612,8 +613,10 @@ def generate_canonical_insight(
         raise CanonicalInsightError("PRODUCT_OWNERSHIP_MISMATCH", "Sales Product bukan milik owner context", 404)
     if product[3] != "SALES":
         raise CanonicalInsightError("SALES_PRODUCT_REQUIRED", "Insight demand memerlukan Product dari Dataset SALES", 422)
-    if len(product) < 8 or product[7] != "PROCESSED":
-        raise CanonicalInsightError("SALES_DATASET_NOT_READY", "Dataset SALES harus berstatus PROCESSED", 409)
+    if len(product) < 9 or product[7] not in {"PROCESSED", "PARTIAL"} or (
+        product[7] == "PARTIAL" and (product[8] or 0) <= 0
+    ):
+        raise CanonicalInsightError("SALES_DATASET_NOT_READY", "Dataset SALES harus PROCESSED atau PARTIAL dengan baris diterima", 409)
     product_name = product[1]
 
     mapping = None
@@ -765,8 +768,9 @@ def generate_canonical_insight(
                 or current_product[0] != request.sales_product_id
                 or current_product[2] != request.owner_user_id
                 or current_product[3] != "SALES"
-                or len(current_product) < 8
-                or current_product[7] != "PROCESSED"
+                or len(current_product) < 9
+                or current_product[7] not in {"PROCESSED", "PARTIAL"}
+                or (current_product[7] == "PARTIAL" and (current_product[8] or 0) <= 0)
             ):
                 raise CanonicalInsightError("GENERATION_INPUT_CHANGED", "Product atau Dataset berubah/tidak siap selama generasi Insight", 409)
             current_mapping = None

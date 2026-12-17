@@ -59,10 +59,10 @@ export async function GET(
             status: "VALIDATED",
             lastValidatedByUserId: { not: null },
             lastValidatedAt: { not: null },
-            reviewDataset: { ownerUserId: session.user.id, type: "REVIEW", status: "PROCESSED" },
-            salesDataset: { ownerUserId: session.user.id, type: "SALES", status: "PROCESSED" },
-            reviewProduct: { userId: session.user.id, dataset: { ownerUserId: session.user.id, type: "REVIEW", status: "PROCESSED" } },
-            salesProduct: { id: productId, userId: session.user.id, dataset: { ownerUserId: session.user.id, type: "SALES", status: "PROCESSED" } },
+            reviewDataset: { ownerUserId: session.user.id, type: "REVIEW", OR: [{ status: "PROCESSED" }, { status: "PARTIAL", rowsAccepted: { gt: 0 } }] },
+            salesDataset: { ownerUserId: session.user.id, type: "SALES", OR: [{ status: "PROCESSED" }, { status: "PARTIAL", rowsAccepted: { gt: 0 } }] },
+            reviewProduct: { userId: session.user.id, dataset: { ownerUserId: session.user.id, type: "REVIEW", OR: [{ status: "PROCESSED" }, { status: "PARTIAL", rowsAccepted: { gt: 0 } }] } },
+            salesProduct: { id: productId, userId: session.user.id, dataset: { ownerUserId: session.user.id, type: "SALES", OR: [{ status: "PROCESSED" }, { status: "PARTIAL", rowsAccepted: { gt: 0 } }] } },
           },
           select: { id: true },
         });
@@ -360,6 +360,43 @@ export async function POST(
   const aiServiceUrl = resolveSentimentServiceUrl(process.env);
 
   try {
+    // Weekly Insight must consume a saved weekly forecast snapshot. Generate
+    // that snapshot first; the AI generator deliberately never falls back to D.
+    if (generationRequest.frequency === "W") {
+      const forecastResult = await requestInternalService({
+        serviceUrl: aiServiceUrl,
+        secret: internalSecret,
+        path: `/forecast/v2/${encodeURIComponent(productId)}?frequency=W`,
+        method: "POST",
+        timeoutMs: 120000,
+      });
+      if (!forecastResult.ok) {
+        console.error("Weekly forecast preparation failed", {
+          category: forecastResult.category,
+        });
+        return NextResponse.json(
+          { error: "Forecast mingguan tidak dapat disiapkan.", category: forecastResult.category },
+          { status: forecastResult.category === "timeout" ? 504 : 503 },
+        );
+      }
+      const forecastResponse = forecastResult.response;
+      if (!forecastResponse.ok) {
+        const forecastPayload = await forecastResponse.json().catch(() => null);
+        console.error("Weekly forecast service rejected request", {
+          status: forecastResponse.status,
+        });
+        return NextResponse.json(
+          {
+            error: typeof forecastPayload?.detail === "string"
+              ? forecastPayload.detail
+              : "Forecast mingguan gagal dibuat.",
+            category: "WEEKLY_FORECAST_FAILED",
+          },
+          { status: forecastResponse.status === 422 ? 422 : 502 },
+        );
+      }
+    }
+
     const requestResult = await requestInternalService({
       serviceUrl: aiServiceUrl,
       secret: internalSecret,

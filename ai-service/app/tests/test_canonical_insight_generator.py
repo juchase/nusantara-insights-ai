@@ -147,12 +147,14 @@ class FakeDB:
 class FakeProductRow(tuple):
     _fields = (
         "id", "name", "userId", "type", "datasetId", "joinedDatasetId",
-        "datasetOwnerUserId", "datasetStatus",
+        "datasetOwnerUserId", "datasetStatus", "datasetRowsAccepted",
     )
 
     def __new__(cls, *values):
         if len(values) == 7:
-            values = (*values, "PROCESSED")
+            values = (*values, "PROCESSED", 0)
+        elif len(values) == 8:
+            values = (*values, 0)
         return super().__new__(cls, values)
 
     @property

@@ -22,7 +22,8 @@ type Product = {
   name: string;
   category: string | null;
   createdAt: string;
-  datasetType: "REVIEW" | "SALES" | "LEGACY_UNCLASSIFIED" | null;
+  datasetType: "REVIEW" | "SALES" | "MAPPED_COMBINED" | "LEGACY_UNCLASSIFIED" | null;
+  mapped?: boolean;
   contexts?: ProductInsightContext[];
   _count?: {
     reviews: number;
@@ -40,6 +41,13 @@ type Product = {
     dominantIssue: string;
     updatedAt: string;
   }[];
+};
+
+type ProductMappingSummary = {
+  id: string;
+  status: string;
+  reviewProduct: { id: string };
+  salesProduct: { id: string };
 };
 
 type ProductInsightContext = {
@@ -96,36 +104,76 @@ export default function ProductsPage() {
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [selectedContextKeys, setSelectedContextKeys] = useState<Record<string, string>>({});
+  const [validatedMappings, setValidatedMappings] = useState<ProductMappingSummary[]>([]);
 
   useEffect(() => {
+    let active = true;
     const loadProducts = async () => {
-      const data = await safeFetch<Product[]>("/api/products", []);
-      setProducts(data);
-      setLoading(false);
+      try {
+        const [data, mappingsResponse] = await Promise.all([
+          safeFetch<Product[]>("/api/products", []),
+          fetch("/api/product-mappings", { cache: "no-store" }),
+        ]);
+        const mappingsPayload = mappingsResponse.ok ? await mappingsResponse.json() : null;
+        if (!active) return;
+        setProducts(data);
+        setValidatedMappings(
+          (Array.isArray(mappingsPayload?.data) ? mappingsPayload.data : [])
+            .filter((mapping: ProductMappingSummary) => mapping.status === "VALIDATED"),
+        );
+      } finally {
+        if (active) setLoading(false);
+      }
     };
-
-    loadProducts();
+    void loadProducts();
+    return () => { active = false; };
   }, []);
 
-  const contextResolutions = useMemo(() => new Map(products.map((product) => [
+  const businessProducts = useMemo(() => {
+    const byId = new Map(products.map((product) => [product.id, product]));
+    const mappedReviewIds = new Set(validatedMappings.map((mapping) => mapping.reviewProduct.id));
+    const mappedSalesIds = new Set(validatedMappings.map((mapping) => mapping.salesProduct.id));
+    const combined = validatedMappings.flatMap((mapping) => {
+      const review = byId.get(mapping.reviewProduct.id);
+      const sales = byId.get(mapping.salesProduct.id);
+      if (!review || !sales) return [];
+      return [{
+        ...sales,
+        datasetType: "MAPPED_COMBINED" as const,
+        mapped: true,
+        _count: {
+          reviews: review._count?.reviews ?? 0,
+          sales: sales._count?.sales ?? 0,
+          predictions: sales._count?.predictions ?? 0,
+        },
+      }];
+    });
+    const unpaired = products.filter((product) =>
+      !(product.datasetType === "REVIEW" && mappedReviewIds.has(product.id)) &&
+      !(product.datasetType === "SALES" && mappedSalesIds.has(product.id)),
+    );
+    return [...combined, ...unpaired];
+  }, [products, validatedMappings]);
+
+  const contextResolutions = useMemo(() => new Map(businessProducts.map((product) => [
     product.id,
     resolveDashboardInsightContext(
       product.id,
       product.contexts ?? [],
       selectedContextKeys[product.id] ?? "",
     ),
-  ])), [products, selectedContextKeys]);
+  ])), [businessProducts, selectedContextKeys]);
 
-  const selectedInsights = useMemo(() => products.flatMap((product) => {
+  const selectedInsights = useMemo(() => businessProducts.flatMap((product) => {
     const resolution = contextResolutions.get(product.id);
     return resolution?.kind === "selected" ? [{ product, insight: resolution.context }] : [];
-  }), [products, contextResolutions]);
+  }), [businessProducts, contextResolutions]);
 
   const filteredProducts = useMemo(() => {
     const term = query.trim().toLowerCase();
-    if (!term) return products;
+    if (!term) return businessProducts;
 
-    return products.filter((product) => {
+    return businessProducts.filter((product) => {
       const resolution = contextResolutions.get(product.id);
       const selectedInsight = resolution?.kind === "selected" ? resolution.context : null;
       const riskLabel = riskStyles[selectedInsight?.riskLevel ?? "unknown"]?.label;
@@ -134,13 +182,13 @@ export default function ProductsPage() {
         .filter(Boolean)
         .some((value) => value?.toLowerCase().includes(term));
     });
-  }, [products, query, contextResolutions]);
+  }, [businessProducts, query, contextResolutions]);
 
-  const totalReviews = products.reduce(
+  const totalReviews = businessProducts.reduce(
     (sum, product) => sum + (product._count?.reviews ?? 0),
     0,
   );
-  const productsWithInsights = products.filter((product) =>
+  const productsWithInsights = businessProducts.filter((product) =>
     (product.contexts ?? []).some((context) => Boolean(getInsightContextKey(product.id, context))),
   ).length;
   const highRiskProducts = selectedInsights.filter(({ insight }) => insight.riskLevel === "high").length;
@@ -260,6 +308,7 @@ export default function ProductsPage() {
                         <p className="font-medium text-foreground">
                           {product.name}
                         </p>
+                        {product.mapped && <p className="mt-1 text-[10px] font-medium text-secondary">Produk terpeta · satu identitas bisnis</p>}
                         <p className="mt-1 text-xs text-muted">
                           {new Date(product.createdAt).toLocaleDateString(
                             "id-ID",
@@ -271,7 +320,7 @@ export default function ProductsPage() {
                         {product.category ?? "-"}
                       </td>
                       <td className="px-5 py-4 text-muted">
-                        {product.datasetType ?? "Tidak tersedia"}
+                        {product.datasetType === "MAPPED_COMBINED" ? "REVIEW + SALES" : product.datasetType ?? "Tidak tersedia"}
                       </td>
                       <td className="px-5 py-4 text-foreground">
                         {product._count?.reviews ?? 0}

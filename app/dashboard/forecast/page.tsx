@@ -15,6 +15,7 @@ type SalesPoint = { date: string; quantity: number };
 type PredictionPoint = { predictionDate: string; predictedSales: number; freq?: string; modelVersion?: string | null };
 type Confidence = { score: number | null; status: "available" | "unavailable"; reason?: string | null; label: string; message: string; color: "green" | "yellow" | "red" | "gray" };
 type Validation = { mae: number | null; rmse: number | null; wape: number | null; n_predictions: number };
+type GenerationState = "saved" | "success" | "failed";
 type ForecastResponse = {
   status: string; evaluation_status?: string; product_id?: string; freq?: "D" | "W"; model_selected: string | null; model_used: string | null;
   strategy: string; fallback_used: boolean; data_points: number; totalInserted: number;
@@ -59,6 +60,7 @@ export default function ForecastPage() {
   const [validation, setValidation] = useState<Validation | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [generationState, setGenerationState] = useState<GenerationState>("saved");
   const [freq, setFreq] = useState<"D" | "W">("D");
 
   useEffect(() => {
@@ -83,20 +85,23 @@ export default function ForecastPage() {
     const response = await fetch(`/api/predictions/${encodeURIComponent(productId)}?freq=${frequency}`, { cache: "no-store" });
     if (!response.ok) throw new Error("Gagal mengambil histori dan prediksi dari database.");
     const result = await response.json() as { sales: SalesPoint[]; predictions: PredictionPoint[]; lastActualDate?: string | null };
-    setLastActualDate(result.lastActualDate ?? (result.sales.length ? result.sales[result.sales.length - 1].date.slice(0, 10) : null));
     const sales = frequency === "W" ? aggregateWeeklySales(result.sales) : result.sales;
     const predictions = result.predictions.filter((point) => !point.freq || point.freq === frequency);
-    const latestModel = [...predictions].reverse().find((point) => point.modelVersion)?.modelVersion;
-    if (latestModel) setModelUsed(latestModel.split(":").pop() ?? latestModel);
     const merged = mergeForecastData(sales, predictions) as ForecastPoint[];
-    setForecastData(merged);
-    setGrowth(calculateGrowth(merged, frequency));
+    return {
+      data: merged,
+      growth: calculateGrowth(merged, frequency),
+      lastActualDate: result.lastActualDate ?? (result.sales.length ? result.sales[result.sales.length - 1].date.slice(0, 10) : null),
+    };
   }, []);
 
   const fetchSavedSelection = useCallback(async (productId: string, frequency: "D" | "W") => {
     const response = await fetch(`/api/forecast/selection/${encodeURIComponent(productId)}?frequency=${frequency}`, { cache: "no-store" });
     if (!response.ok) throw new Error("Gagal mengambil status confidence dari database.");
-    const result = await response.json() as ForecastResponse;
+    return await response.json() as ForecastResponse;
+  }, []);
+
+  const applySelection = useCallback((result: ForecastResponse) => {
     setConfidence(result.confidence ?? unavailableConfidence);
     setValidation(result.validation ?? null);
     setModelUsed(result.model_used ?? result.model_selected ?? "");
@@ -110,12 +115,19 @@ export default function ForecastPage() {
   useEffect(() => {
     if (!selectedProduct) return;
     let active = true;
-    setLoading(true); setError("");
+    setLoading(true); setError(""); setGenerationState("saved");
     Promise.all([fetchForecastData(selectedProduct, freq), fetchSavedSelection(selectedProduct, freq)])
+      .then(([forecast, selection]) => {
+        if (!active) return;
+        setForecastData(forecast.data);
+        setGrowth(forecast.growth);
+        setLastActualDate(forecast.lastActualDate);
+        applySelection(selection);
+      })
       .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : "Gagal memuat forecast."); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [selectedProduct, freq, fetchForecastData, fetchSavedSelection]);
+  }, [selectedProduct, freq, fetchForecastData, fetchSavedSelection, applySelection]);
 
   const handleRefresh = async () => {
     if (!selectedProduct || loading) return;
@@ -124,16 +136,14 @@ export default function ForecastPage() {
       const response = await fetch(`/api/forecast/v2/${encodeURIComponent(selectedProduct)}?frequency=${freq}`, { method: "POST" });
       const result = await response.json() as ForecastResponse & { error?: string };
       if (!response.ok) throw new Error(result.error || "Forecasting V2 gagal dijalankan.");
-      setConfidence(result.confidence ?? unavailableConfidence);
-      setValidation(result.validation ?? null);
-      setModelUsed(result.model_used ?? "");
-      setStrategy(result.strategy ?? "");
-      setEvaluationStatus(result.evaluation_status ?? result.status ?? "unavailable");
-      setDecisionRecordedAt(result.decision_recorded_at ?? null);
-      setFallbackUsed(Boolean(result.fallback_used));
-      setDataPoints(Number(result.data_points ?? 0));
-      await fetchForecastData(selectedProduct, freq);
+      applySelection(result);
+      const forecast = await fetchForecastData(selectedProduct, freq);
+      setForecastData(forecast.data);
+      setGrowth(forecast.growth);
+      setLastActualDate(forecast.lastActualDate);
+      setGenerationState("success");
     } catch (err) {
+      setGenerationState("failed");
       setError(err instanceof Error ? err.message : "Gagal menjalankan Forecasting V2.");
     } finally {
       setLoading(false);
@@ -184,7 +194,16 @@ export default function ForecastPage() {
         </div>
       )}
 
-      <div className="glass-card border border-border p-5">
+      {!selectedProduct && !loading && (
+        <div className="glass-card border border-border rounded-xl p-8 text-center">
+          <PackageSearch className="mx-auto mb-3 text-muted" size={28} />
+          <h2 className="text-base font-semibold text-foreground">Belum ada dataset penjualan</h2>
+          <p className="mx-auto mt-2 max-w-md text-sm text-muted">Tambahkan produk dengan dataset SALES untuk mulai melihat histori dan membuat prediksi permintaan.</p>
+          <a href="/dashboard/upload" className="mt-4 inline-flex rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-background">Upload dataset</a>
+        </div>
+      )}
+
+      {selectedProduct && <div className="glass-card border border-border p-5">
         <p className="text-sm font-medium text-foreground">{selectedName}</p>
         <p className="mt-1 text-xs text-muted">{loading ? "Memuat prediksi..." : `${forecastData.length} titik data · horizon ${horizonLabel}`}</p>
         {modelUsed && <div className="mt-3 flex flex-wrap gap-2 text-xs">
@@ -196,14 +215,19 @@ export default function ForecastPage() {
           {dataPoints > 0 && <span className="rounded-full bg-card px-2.5 py-1 text-muted">{dataPoints} data historis</span>}
         </div>}
         {error && <p role="alert" className="mt-3 text-sm text-danger">{error}</p>}
-      </div>
+        {generationState === "failed" && forecastData.some((point) => point.predicted != null) && (
+          <p role="status" className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">Generate terakhir gagal. Grafik dan tabel tetap menampilkan hasil prediksi tersimpan sebelumnya; hasil tersebut bukan hasil dari percobaan terakhir.</p>
+        )}
+        {generationState === "success" && <p role="status" className="mt-3 text-xs text-secondary">Forecast berhasil dibuat dan hasil terbaru telah dimuat.</p>}
+        {generationState === "saved" && forecastData.some((point) => point.predicted != null) && <p className="mt-3 text-xs text-muted">Menampilkan hasil forecast yang tersimpan di database.</p>}
+      </div>}
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[0.9fr_1.1fr]">
+      {selectedProduct && <div className="grid grid-cols-1 gap-4 xl:grid-cols-[0.9fr_1.1fr]">
         <ForecastChart data={forecastData} growth={growth} confidence={confidence.score} confidenceContext={confidence} validation={validation} fallbackUsed={fallbackUsed} modelUsed={modelUsed} forecastSummary={null} freq={freq} loading={loading} />
         <SalesChart data={forecastData} modelUsed={modelUsed} loading={loading} />
-      </div>
+      </div>}
 
-      <div className="glass-card border border-border p-5 mt-4">
+      {selectedProduct && <div className="glass-card border border-border p-5 mt-4">
         <p className="text-sm font-medium text-foreground mb-4">Detail Prediksi {freq === "D" ? "7 Hari" : "4 Minggu"}</p>
         <div className="overflow-x-auto"><table className="w-full border-collapse">
           <thead><tr>{[freq === "D" ? "Tanggal" : "Minggu mulai (Senin)", "Prediksi (unit)", "Keterangan"].map((heading) => <th key={heading} className="text-left text-[11px] font-medium uppercase tracking-wider text-muted py-2 px-2 border-b border-border">{heading}</th>)}</tr></thead>
@@ -213,8 +237,8 @@ export default function ForecastPage() {
             <td className="py-3 px-2"><span className="inline-block text-[10px] font-medium px-2.5 py-0.5 rounded-full bg-tertiary/15 text-tertiary border border-tertiary/20">Forecasting V2</span></td>
           </tr>)}</tbody>
         </table>
-        {!loading && forecastData.every((point) => point.predicted == null) && <p className="py-4 text-center text-sm text-muted">Belum ada prediksi. Klik Generate untuk menjalankan Forecasting V2.</p>}</div>
-      </div>
+        {!loading && forecastData.every((point) => point.predicted == null) && <p className="py-4 text-center text-sm text-muted">Belum ada prediksi tersimpan. Klik Generate untuk menjalankan Forecasting V2.</p>}</div>
+      </div>}
     </div>
   );
 }

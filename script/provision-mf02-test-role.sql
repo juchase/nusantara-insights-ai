@@ -95,9 +95,10 @@ BEGIN
     WHERE n.nspname = 'public'
       AND pg_get_userbyid(p.proowner) NOT IN ('juchase', 'postgres', 'nusantara_mf02_migrator')
       AND NOT (pg_get_userbyid(p.proowner) = 'nusantara_mf02_lock_owner' AND (
-        (p.proname = 'mf02_lock_insight_inputs' AND pg_get_function_identity_arguments(p.oid) = 'jsonb') OR
-        (p.proname = 'mf02_lock_insight_generation' AND pg_get_function_identity_arguments(p.oid) = 'text') OR
-        (p.proname = 'mf02_apply_insight_lifecycle' AND pg_get_function_identity_arguments(p.oid) = 'text, jsonb')
+        (p.proname = 'mf02_lock_insight_inputs' AND oidvectortypes(p.proargtypes) = 'jsonb') OR
+        (p.proname = 'mf02_lock_insight_generation' AND oidvectortypes(p.proargtypes) = 'text') OR
+        (p.proname = 'mf02_apply_insight_lifecycle' AND oidvectortypes(p.proargtypes) = 'text, jsonb') OR
+        (p.proname = 'mf02_mapping_event_stale' AND oidvectortypes(p.proargtypes) = '')
       ))
   ) THEN
     RAISE EXCEPTION 'MF-02 provisioning refused: public object owner is outside the reviewed allowlist';
@@ -201,7 +202,8 @@ BEGIN
     approved_functions := ARRAY[
       to_regprocedure('public.mf02_lock_insight_inputs(jsonb)')::oid,
       to_regprocedure('public.mf02_lock_insight_generation(text)')::oid,
-      to_regprocedure('public.mf02_apply_insight_lifecycle(text,jsonb)')::oid
+      to_regprocedure('public.mf02_apply_insight_lifecycle(text,jsonb)')::oid,
+       to_regprocedure('public.mf02_mapping_event_stale()')::oid
     ];
     IF EXISTS (SELECT 1 FROM pg_database WHERE datdba=lock_owner)
        OR EXISTS (SELECT 1 FROM pg_namespace WHERE nspowner=lock_owner)
@@ -216,7 +218,8 @@ BEGIN
   approved_functions := ARRAY[
     to_regprocedure('public.mf02_lock_insight_inputs(jsonb)')::oid,
     to_regprocedure('public.mf02_lock_insight_generation(text)')::oid,
-    to_regprocedure('public.mf02_apply_insight_lifecycle(text,jsonb)')::oid
+    to_regprocedure('public.mf02_apply_insight_lifecycle(text,jsonb)')::oid,
+       to_regprocedure('public.mf02_mapping_event_stale()')::oid
   ];
   IF EXISTS (
     SELECT 1 FROM pg_proc p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x
@@ -243,6 +246,14 @@ GRANT UPDATE (id) ON TABLE
   public."ForecastModelSelection", public."Review", public."KeywordSummary"
 TO nusantara_mf02_lock_owner;
 GRANT USAGE ON TYPE public."ForecastFrequency", public."InsightScope", public."ProductMappingStatus" TO nusantara_mf02_lock_owner;
+GRANT USAGE ON TYPE public."MappingActorType" TO nusantara_mf02_lock_owner;
+GRANT INSERT (id, "productMappingId", "ownerUserId", "actorUserId", "actorType", "fromStatus", "toStatus", reason, "mappingVersion")
+  ON TABLE public."ProductMappingStatusEvent" TO nusantara_mf02_lock_owner;
+
+-- Temporarily grant schema CREATE so ownership can be transferred and the
+-- reviewed SECURITY DEFINER trigger can be replaced under SET ROLE below.
+GRANT CREATE ON SCHEMA public TO nusantara_mf02_lock_owner;
+ALTER FUNCTION public.mf02_mapping_event_stale() OWNER TO nusantara_mf02_lock_owner;
 
 -- Insight persistence is owned by the same NOLOGIN role as source locking.
 -- ProductMapping's BEFORE INSERT/UPDATE trigger executes as this function owner
@@ -270,10 +281,56 @@ GRANT INSERT (
 GRANT UPDATE (id, "isActive", "isStale", "staleAt", "staleReason", "updatedAt")
   ON TABLE public."Insight" TO nusantara_mf02_lock_owner;
 
--- Temporarily grant CREATE only inside this transaction so the exact function
--- is created as its reviewed owner. Runtime never receives schema CREATE.
-GRANT CREATE ON SCHEMA public TO nusantara_mf02_lock_owner;
+-- Runtime never receives schema CREATE; the temporary owner grant is revoked below.
 SET ROLE nusantara_mf02_lock_owner;
+
+-- Mapping lifecycle trigger runs under this NOLOGIN owner so a runtime mapping
+-- transition can append its immutable event and stale dependent Insights
+-- without granting the runtime role any Insight UPDATE privilege.
+CREATE OR REPLACE FUNCTION public.mf02_mapping_event_stale()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $mf02_mapping_event_stale$
+DECLARE actor text; why text;
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    INSERT INTO public."ProductMappingStatusEvent"
+      ("id", "productMappingId", "ownerUserId", "actorUserId", "actorType",
+       "fromStatus", "toStatus", "reason", "mappingVersion")
+    VALUES (
+      pg_catalog.gen_random_uuid()::text, NEW.id, NEW."ownerUserId",
+      NEW."createdByUserId", 'USER', NULL, 'PENDING', 'Mapping dibuat', NEW.version
+    );
+  ELSIF NEW.status IS DISTINCT FROM OLD.status THEN
+    actor := pg_catalog.current_setting('app.user_id', true);
+    why := pg_catalog.current_setting('app.mapping_reason', true);
+    INSERT INTO public."ProductMappingStatusEvent"
+      ("id", "productMappingId", "ownerUserId", "actorUserId", "actorType",
+       "fromStatus", "toStatus", "reason", "mappingVersion")
+    VALUES (
+      pg_catalog.gen_random_uuid()::text, NEW.id, NEW."ownerUserId",
+      actor, 'USER', OLD.status, NEW.status, why, NEW.version
+    );
+    IF OLD.status = 'VALIDATED' AND NEW.status = 'REVOKED' THEN
+      UPDATE public."Insight"
+      SET "isActive" = FALSE, "isStale" = TRUE,
+          "staleAt" = CURRENT_TIMESTAMP,
+          "staleReason" = 'Referenced ProductMapping revoked',
+          "updatedAt" = CURRENT_TIMESTAMP
+      WHERE "productMappingId" = NEW.id
+        AND "scope" = 'MAPPED_COMBINED'
+        AND NOT "isStale";
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$mf02_mapping_event_stale$;
+
+REVOKE EXECUTE ON FUNCTION public.mf02_mapping_event_stale() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.mf02_mapping_event_stale() TO nusantara_mf02_test;
+
 -- Called only from the MF-02 canonical Insight producer. The function locks
 -- and validates the same source rows as the former application-side locking
 -- queries, but exposes no source rows and uses a NOLOGIN owner with narrowly
@@ -829,7 +886,7 @@ DECLARE
   allowed_types text[] := ARRAY[
     'DatasetType', 'DatasetStatus', 'DatasetUploadRunStatus', 'DatasetProcessingStageType',
     'DatasetProcessingStageStatus', 'DownstreamAttemptKind', 'DownstreamAttemptStatus',
-    'InsightScope', 'ProductMappingStatus', 'NotificationOutboxEventType', 'NotificationOutboxStatus',
+    'InsightScope', 'ProductMappingStatus', 'MappingActorType', 'NotificationOutboxEventType', 'NotificationOutboxStatus',
     'ForecastFrequency'
   ];
 BEGIN
@@ -874,12 +931,28 @@ BEGIN
 END
 $mf02_revoke_public_type_usage$;
 
--- The Python mapping resolver needs a narrow read projection; it does not need
--- write access or table-level SELECT on ProductMapping.
-GRANT SELECT (id, "ownerUserId", "reviewProductId", "salesProductId", "reviewDatasetId",
-              "salesDatasetId", version, "lastValidatedAt", "lastValidatedByUserId", status)
-  ON TABLE public."ProductMapping" TO nusantara_mf02_test;
-GRANT USAGE ON TYPE public."ProductMappingStatus" TO nusantara_mf02_test;
+-- Product Mapping API writes are column-scoped. No table-level SELECT/INSERT/UPDATE
+-- is granted: API reads/RETURNING use the explicit projection, INSERT supplies only
+-- owner/scope/product/status/version fields, and status transitions may update only
+-- status + Prisma's updatedAt. Database triggers own version/validation metadata.
+GRANT SELECT (
+  id, "ownerUserId", "reviewProductId", "salesProductId", "reviewDatasetId", "salesDatasetId",
+  version, "lastValidatedAt", "lastValidatedByUserId", status, "createdByUserId", "createdAt", "updatedAt"
+) ON TABLE public."ProductMapping" TO nusantara_mf02_test;
+GRANT INSERT (
+  id, "ownerUserId", "reviewDatasetId", "salesDatasetId", "reviewProductId", "salesProductId",
+  status, version, "createdByUserId", "createdAt", "updatedAt"
+) ON TABLE public."ProductMapping" TO nusantara_mf02_test;
+GRANT UPDATE (status, "updatedAt") ON TABLE public."ProductMapping" TO nusantara_mf02_test;
+
+-- The mapping history trigger inserts the immutable audit event as the invoking
+-- runtime role. Grant INSERT columns only; do not grant SELECT/UPDATE/DELETE.
+-- The table's FK, CHECK and unique constraints still validate every event.
+GRANT INSERT (
+  id, "productMappingId", "ownerUserId", "actorUserId", "actorType", "fromStatus",
+  "toStatus", reason, "mappingVersion"
+) ON TABLE public."ProductMappingStatusEvent" TO nusantara_mf02_test;
+GRANT USAGE ON TYPE public."ProductMappingStatus", public."MappingActorType" TO nusantara_mf02_test;
 
 -- Fail and roll back if default PUBLIC grants or prior ACLs leave the runtime
 -- role with effective access outside this single target database. This script
@@ -896,7 +969,7 @@ DECLARE
   allowed_types text[] := ARRAY[
     'DatasetType', 'DatasetStatus', 'DatasetUploadRunStatus', 'DatasetProcessingStageType',
     'DatasetProcessingStageStatus', 'DownstreamAttemptKind', 'DownstreamAttemptStatus',
-    'InsightScope', 'ProductMappingStatus', 'NotificationOutboxEventType', 'NotificationOutboxStatus',
+    'InsightScope', 'ProductMappingStatus', 'MappingActorType', 'NotificationOutboxEventType', 'NotificationOutboxStatus',
     'ForecastFrequency'
   ];
 BEGIN
@@ -959,7 +1032,15 @@ BEGIN
         AND NOT (item.relname='Insight' AND item.privilege_name='INSERT'))
       OR (item.relname='ProductMapping' AND item.privilege_name='SELECT' AND item.attname=ANY(ARRAY[
         'id','ownerUserId','reviewProductId','salesProductId','reviewDatasetId','salesDatasetId',
-        'version','lastValidatedAt','lastValidatedByUserId','status'
+        'version','lastValidatedAt','lastValidatedByUserId','status','createdByUserId','createdAt','updatedAt'
+      ]))
+      OR (item.relname='ProductMapping' AND item.privilege_name='INSERT' AND item.attname=ANY(ARRAY[
+        'id','ownerUserId','reviewDatasetId','salesDatasetId','reviewProductId','salesProductId',
+        'status','version','createdByUserId','createdAt','updatedAt'
+      ]))
+      OR (item.relname='ProductMapping' AND item.privilege_name='UPDATE' AND item.attname=ANY(ARRAY['status','updatedAt']))
+      OR (item.relname='ProductMappingStatusEvent' AND item.privilege_name='INSERT' AND item.attname=ANY(ARRAY[
+        'id','productMappingId','ownerUserId','actorUserId','actorType','fromStatus','toStatus','reason','mappingVersion'
       ]))
       OR (item.privilege_name = 'UPDATE' AND (
         (item.relname = 'DatasetProcessingStage' AND item.attname = ANY(ARRAY[
@@ -1023,12 +1104,12 @@ BEGIN
     SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace
     WHERE n.nspname='public' AND t.typtype<>'p' AND t.typelem=0
       AND has_type_privilege('nusantara_mf02_lock_owner', t.oid, 'USAGE') IS DISTINCT FROM
-        (t.typname=ANY(ARRAY['ForecastFrequency','InsightScope','ProductMappingStatus']))
+        (t.typname=ANY(ARRAY['ForecastFrequency','InsightScope','ProductMappingStatus','MappingActorType']))
   ) THEN
     RAISE EXCEPTION 'MF-02 lock function owner type privilege set is invalid';
   END IF;
   IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-      WHERE n.nspname='public' AND p.proname IN ('mf02_lock_insight_inputs','mf02_lock_insight_generation','mf02_apply_insight_lifecycle')) <> 3
+      WHERE n.nspname='public' AND p.proname IN ('mf02_lock_insight_inputs','mf02_lock_insight_generation','mf02_apply_insight_lifecycle','mf02_mapping_event_stale')) <> 4
      OR NOT EXISTS (
        SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
        WHERE n.nspname='public' AND p.oid=to_regprocedure('public.mf02_lock_insight_inputs(jsonb)')
@@ -1050,6 +1131,15 @@ BEGIN
        OR p.prolang<>(SELECT oid FROM pg_language WHERE lanname='plpgsql')
   ) THEN
     RAISE EXCEPTION 'MF-02 approved Insight persistence helper definition is invalid';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='public' AND p.oid=to_regprocedure('public.mf02_mapping_event_stale()')
+      AND p.prosecdef AND p.proowner=(SELECT oid FROM pg_roles WHERE rolname='nusantara_mf02_lock_owner')
+      AND p.proconfig=ARRAY['search_path=pg_catalog, public, pg_temp']
+      AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+  ) THEN
+    RAISE EXCEPTION 'MF-02 mapping lifecycle trigger function definition is invalid';
   END IF;
   RAISE NOTICE 'MF-02 approved source lock function ACL diagnostic: %', (
     SELECT jsonb_build_object(
@@ -1120,7 +1210,9 @@ BEGIN
         'confidenceMessage','confidenceColor','freq','modelVersion','createdAt','updatedAt'
       ]))
       OR (item.privilege_name='UPDATE' AND item.attname=ANY(ARRAY['id','isActive','isStale','staleAt','staleReason','updatedAt']))
-    )) OR (item.privilege_name='SELECT' AND (
+    )) OR (item.relname='ProductMappingStatusEvent' AND item.privilege_name='INSERT'
+      AND item.attname=ANY(ARRAY['id','productMappingId','ownerUserId','actorUserId','actorType','fromStatus','toStatus','reason','mappingVersion']))
+      OR (item.privilege_name='SELECT' AND (
       (item.relname='Product' AND item.attname=ANY(ARRAY['id','name','userId','datasetId']))
       OR (item.relname='Dataset' AND item.attname=ANY(ARRAY['id','ownerUserId','type','status']))
       OR (item.relname='ProductMapping' AND item.attname=ANY(ARRAY[
@@ -1177,7 +1269,8 @@ BEGIN
       AND p.oid <> ALL(ARRAY[
         to_regprocedure('public.mf02_lock_insight_inputs(jsonb)')::oid,
         to_regprocedure('public.mf02_lock_insight_generation(text)')::oid,
-        to_regprocedure('public.mf02_apply_insight_lifecycle(text,jsonb)')::oid
+        to_regprocedure('public.mf02_apply_insight_lifecycle(text,jsonb)')::oid,
+       to_regprocedure('public.mf02_mapping_event_stale()')::oid
       ])
       AND NOT EXISTS (
         SELECT 1
@@ -1210,7 +1303,7 @@ BEGIN
     WHERE p.oid=ANY(ARRAY[
       to_regprocedure('public.mf02_lock_insight_inputs(jsonb)')::oid,
       to_regprocedure('public.mf02_lock_insight_generation(text)')::oid,
-      to_regprocedure('public.mf02_apply_insight_lifecycle(text,jsonb)')::oid
+      to_regprocedure('public.mf02_apply_insight_lifecycle(text,jsonb)')::oid,
     ]) AND (has_function_privilege('nusantara_mf02_test',p.oid,'EXECUTE') IS DISTINCT FROM true
       OR EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) x
         WHERE x.grantee=0 AND x.privilege_type='EXECUTE')

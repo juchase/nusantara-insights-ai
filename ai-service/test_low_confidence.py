@@ -69,10 +69,14 @@ def _require_processed_sales_dataset(db, sales_product_id: str, owner_user_id: s
     if (
         product
         and product[3] == "SALES"
-        and (len(product) < 8 or product[7] != "PROCESSED")
+        and (
+            len(product) < 9
+            or product[7] not in {"PROCESSED", "PARTIAL"}
+            or (product[7] == "PARTIAL" and (product[8] or 0) <= 0)
+        )
     ):
         raise CanonicalInsightError(
-            "SALES_DATASET_NOT_READY", "Dataset SALES harus berstatus PROCESSED", 409
+            "SALES_DATASET_NOT_READY", "Dataset SALES harus PROCESSED atau PARTIAL dengan baris diterima", 409
         )
 
 

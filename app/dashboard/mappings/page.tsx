@@ -9,7 +9,7 @@ type ProductOption = {
   category: string | null;
   externalProductKey: string | null;
   datasetId: string;
-  dataset: { id: string; type: "REVIEW" | "SALES"; status: "PROCESSED"; displayName: string | null };
+  dataset: { id: string; type: "REVIEW" | "SALES"; status: "PROCESSED" | "PARTIAL"; rowsAccepted: number; displayName: string | null };
 };
 
 type Mapping = {
@@ -29,7 +29,17 @@ type MappingPayload = {
 function productLabel(product: ProductOption) {
   const dataset = product.dataset.displayName || product.dataset.id;
   const key = product.externalProductKey ? ` · key ${product.externalProductKey}` : "";
-  return `${product.name}${product.category ? ` (${product.category})` : ""}${key} — ${dataset}`;
+  const status = product.dataset.status === "PARTIAL" ? " · parsial" : "";
+  return `${product.name}${product.category ? ` (${product.category})` : ""}${key} — ${dataset}${status}`;
+}
+
+
+function productsMatch(review: ProductOption, sales: ProductOption): boolean {
+  const reviewKey = review.externalProductKey?.trim() ?? "";
+  const salesKey = sales.externalProductKey?.trim() ?? "";
+  if (reviewKey && salesKey) return reviewKey === salesKey;
+  const normalize = (value: string) => value.normalize("NFKC").trim().toLocaleLowerCase("id-ID").replace(/\s+/g, " ");
+  return Boolean(review.name && sales.name && normalize(review.name) === normalize(sales.name));
 }
 
 export default function ProductMappingsPage() {
@@ -109,7 +119,20 @@ export default function ProductMappingsPage() {
       const result = await response.json();
       if (!response.ok) throw new Error(result?.error || "Status pemetaan tidak dapat diperbarui");
       setReason("");
-      setNotice(status === "VALIDATED" ? "Pemetaan berhasil divalidasi." : "Pemetaan berhasil dicabut.");
+      if (status === "VALIDATED") {
+        const stageStatus = result?.downstream?.insightStageStatus;
+        setNotice(
+          stageStatus === "PENDING" || stageStatus === "PROCESSING"
+            ? "Pemetaan berhasil divalidasi. Insight gabungan otomatis masuk antrean pemrosesan."
+            : stageStatus === "COMPLETED"
+              ? "Pemetaan berhasil divalidasi dan Insight gabungan sudah selesai dibuat."
+              : stageStatus === "FAILED"
+                ? "Pemetaan berhasil divalidasi, tetapi pemrosesan Insight gagal. Periksa status pemrosesan untuk mencoba ulang."
+                : "Pemetaan berhasil divalidasi, tetapi antrean Insight belum tersedia untuk dataset SALES ini."
+        );
+      } else {
+        setNotice("Pemetaan berhasil dicabut.");
+      }
       await loadMappings();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Status pemetaan tidak dapat diperbarui");
@@ -121,6 +144,9 @@ export default function ProductMappingsPage() {
   const reviewProducts = payload?.eligibleProducts.review ?? [];
   const salesProducts = payload?.eligibleProducts.sales ?? [];
   const mappings = payload?.data ?? [];
+  const selectedReview = reviewProducts.find((product) => product.id === reviewProductId);
+  const selectedSales = salesProducts.find((product) => product.id === salesProductId);
+  const selectedPairMatches = Boolean(selectedReview && selectedSales && productsMatch(selectedReview, selectedSales));
 
   return (
     <div className="mx-auto max-w-[1100px] space-y-6 pb-8 pt-4 lg:pt-6">
@@ -139,7 +165,7 @@ export default function ProductMappingsPage() {
         <h2 className="flex items-center gap-2 text-base font-semibold"><Link2 size={18} /> Buat pemetaan</h2>
         {loading ? <p className="flex items-center gap-2 text-sm text-muted"><Loader2 className="animate-spin" size={16} /> Memuat Dataset…</p> :
           reviewProducts.length === 0 || salesProducts.length === 0 ? (
-            <p className="text-sm text-muted">Pemetaan tersedia setelah Anda memiliki Dataset PROCESSED dengan Product REVIEW dan Product SALES.</p>
+            <p className="text-sm text-muted">Pemetaan tersedia setelah Anda memiliki Dataset PROCESSED atau PARTIAL yang memiliki baris diterima, dengan Product REVIEW dan Product SALES.</p>
           ) : (
             <form onSubmit={submitMapping} className="grid gap-4 md:grid-cols-2">
               <label className="text-sm font-medium">Product REVIEW
@@ -154,11 +180,18 @@ export default function ProductMappingsPage() {
                   {salesProducts.map((product) => <option key={product.id} value={product.id}>{productLabel(product)}</option>)}
                 </select>
               </label>
+              {selectedReview && selectedSales && (
+                <div className={`md:col-span-2 rounded-lg border p-3 text-xs ${selectedPairMatches ? "border-emerald-500/30 bg-emerald-500/5 text-emerald-300" : "border-danger/40 bg-danger/5 text-danger"}`}>
+                  {selectedPairMatches
+                    ? "Identitas produk cocok. Mapping dapat dibuat dan tetap memerlukan validasi sebelum digunakan."
+                    : "Produk tidak cocok. Mapping ditolak: kunci eksternal harus sama; jika salah satu kunci tidak tersedia, nama produk harus sama."}
+                </div>
+              )}
               <div className="md:col-span-2 flex flex-wrap items-center gap-3">
-                <button disabled={saving || !reviewProductId || !salesProductId} className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
+                <button disabled={saving || !reviewProductId || !salesProductId || !selectedPairMatches} className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
                   {saving ? "Menyimpan…" : "Buat mapping PENDING"}
                 </button>
-                <span className="text-xs text-muted">Pembuatan mapping tidak otomatis memvalidasi pasangan.</span>
+                <span className="text-xs text-muted">Pembuatan mapping tidak otomatis memvalidasi pasangan. Server memeriksa ulang identitas dan kepemilikan produk.</span>
               </div>
             </form>
           )}

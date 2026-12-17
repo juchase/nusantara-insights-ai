@@ -1,7 +1,19 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { InsightResponse } from "@/types/insight";
-import { Cpu, Sparkles, Upload, ChevronDown, Info } from "lucide-react";
+import {
+  Activity,
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  Database,
+  MessageSquareText,
+  Sparkles,
+  Upload,
+  HeartPulse,
+  Package,
+} from "lucide-react";
 import Link from "next/link";
 import InsightCardSkeleton from "@/components/dashboard/skeleton/InsightCardSkeleton";
 
@@ -11,6 +23,72 @@ interface Props {
   selectedProduct: string;
   onProductChange: (value: string) => void;
   loading: boolean;
+  reviewAvailable?: boolean;
+}
+
+function AvailabilityItem({
+  available,
+  label,
+  detail,
+  icon,
+}: {
+  available: boolean;
+  label: string;
+  detail: string;
+  icon: ReactNode;
+}) {
+  return (
+    <div className="flex min-w-0 items-start gap-3 rounded-xl border border-border/80 bg-background/35 p-3.5 transition-colors hover:border-border">
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-card text-muted">
+        {icon}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-xs font-semibold text-foreground">{label}</p>
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+              available
+                ? "bg-secondary/10 text-secondary"
+                : "bg-primary/10 text-primary"
+            }`}
+          >
+            {available ? <CheckCircle2 size={11} /> : <AlertCircle size={11} />}
+            {available ? "Terhubung" : "Belum tersedia"}
+          </span>
+        </div>
+        <p className="mt-1 text-[11px] leading-relaxed text-muted">{detail}</p>
+      </div>
+    </div>
+  );
+}
+
+function MetricCard({
+  label,
+  value,
+  helper,
+  icon,
+  accent = "text-foreground",
+}: {
+  label: string;
+  value: string;
+  helper: string;
+  icon: ReactNode;
+  accent?: string;
+}) {
+  return (
+    <div className="min-w-0 rounded-xl border border-border/80 bg-background/35 p-4">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-muted">{label}</span>
+        <span className="text-muted">{icon}</span>
+      </div>
+      <p
+        className={`mt-3 truncate text-lg font-semibold tracking-tight ${accent}`}
+      >
+        {value}
+      </p>
+      <p className="mt-1 text-[11px] leading-relaxed text-muted">{helper}</p>
+    </div>
+  );
 }
 
 export default function InsightCard({
@@ -19,289 +97,185 @@ export default function InsightCard({
   selectedProduct,
   onProductChange,
   loading,
+  reviewAvailable = false,
 }: Props) {
-  const healthScoreAvailable = insight?.health_score_available === true &&
+  const healthScoreAvailable =
+    insight?.health_score_available === true &&
     insight?.sentiment_available === true &&
     insight?.scope === "MAPPED_COMBINED" &&
     insight.health_score != null;
-  const displayedRisk = healthScoreAvailable ? insight?.risk_level : "unavailable";
-  // ── Warna status kesehatan ──────────────────────────────
-  const healthColor = (label: string) => {
-    if (label === "Belum tersedia") return "bg-card text-muted";
-    if (label === "Sangat Baik" || label === "Baik")
-      return "bg-secondary/15 text-secondary";
-    if (label === "Perlu Perhatian") return "bg-primary/15 text-primary";
-    return "bg-danger/15 text-danger";
-  };
 
-  const riskColor = (risk?: string) => {
-    if (risk === "high") return "bg-danger/15 text-danger border-danger/30";
-    if (risk === "medium")
-      return "bg-primary/15 text-primary border-primary/30";
-    if (risk === "unavailable" || risk === "unknown" || !risk) return "bg-card text-muted border-border";
-    return "bg-secondary/15 text-secondary border-secondary/30";
-  };
+  const risk = healthScoreAvailable ? insight?.risk_level : "unavailable";
+  const riskLabel =
+    risk === "high"
+      ? "Risiko tinggi"
+      : risk === "medium"
+        ? "Perlu perhatian"
+        : risk === "low"
+          ? "Kondisi baik"
+          : "Belum dinilai";
+  const riskAccent =
+    risk === "high"
+      ? "text-danger"
+      : risk === "medium"
+        ? "text-primary"
+        : risk === "low"
+          ? "text-secondary"
+          : "text-foreground";
 
-  const riskLabel = (risk?: string) => {
-    if (risk === "high") return "Risiko Tinggi";
-    if (risk === "medium") return "Risiko Sedang";
-    if (risk === "unavailable" || risk === "unknown" || !risk) return "Belum tersedia";
-    return "Risiko Rendah";
-  };
+  if (loading) return <InsightCardSkeleton />;
 
-  const getHealthColor = (score: number) => {
-    if (score >= 70) return "var(--color-secondary)";
-    if (score >= 50) return "var(--color-primary)";
-    return "var(--color-danger)";
-  };
-
-  // ── LOADING ──────────────────────────────────────────────
-  if (loading) {
-    return <InsightCardSkeleton />;
-  }
-
-  // ── EMPTY TOTAL — belum ada produk ──────────────────────
   if (products.length === 0) {
     return (
-      <div className="mt-4 overflow-hidden rounded-2xl sm:mt-5 lg:mt-6 glass-card-lg p-8 sm:p-12 border border-border">
-        <div className="flex flex-col items-center text-center gap-4">
-          <div className="w-14 h-14 rounded-xl bg-tertiary/20 flex items-center justify-center text-tertiary">
-            <Sparkles size={26} />
-          </div>
-          <div>
-            <p className="text-lg font-medium text-foreground mb-1">
-              Belum ada data untuk dianalisis
-            </p>
-            <p className="text-sm text-muted max-w-md leading-relaxed">
-              Upload dataset ulasan dan penjualan produk Anda untuk mulai
-              melihat insight bisnis, prediksi permintaan, dan analisis sentimen
-              pelanggan.
-            </p>
-          </div>
+      <section className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
+        <div className="flex flex-col items-center px-6 py-12 text-center sm:px-10">
+          <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-primary/20 bg-primary/10 text-primary">
+            <Upload size={24} />
+          </span>
+          <h1 className="mt-5 text-lg font-semibold text-foreground">
+            Mulai analisis bisnis Anda
+          </h1>
+          <p className="mt-2 max-w-lg text-sm leading-relaxed text-muted">
+            Belum ada produk dengan dataset penjualan. Unggah dataset SALES
+            untuk memulai analisis permintaan. Dataset REVIEW dapat ditambahkan
+            untuk analisis sentimen dan keluhan pelanggan.
+          </p>
           <Link
             href="/dashboard/upload"
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-background font-bold text-sm hover:bg-primary/80 transition"
+            className="mt-5 inline-flex min-h-10 items-center gap-2 rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-background transition hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
           >
-            <Upload size={15} />
-            Upload Dataset Pertama
+            <Upload size={15} /> Upload dataset
           </Link>
         </div>
-      </div>
+      </section>
     );
   }
 
-  // ── PRODUK ADA ─────────────────────────────────────────────
   return (
-    <div className="mt-4 overflow-hidden rounded-2xl sm:mt-5 lg:mt-6 glass-card-lg p-6 sm:p-8 border border-border">
-      {/* ─── 3 KARTU HEADER ─── */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pb-6 border-b border-border">
-        {/* KARTU 1: Business Status (Full Width) */}
-        <div className="glass-card border border-border rounded-xl p-5 flex flex-col justify-between gap-3 relative">
-          <div className="flex items-center gap-2.5 group cursor-help w-fit relative">
-            <div className="w-7 h-7 shrink-0 rounded-md bg-tertiary/15 border border-tertiary/20 flex items-center justify-center text-tertiary">
-              <Sparkles size={14} />
-            </div>
-            <div className="flex items-center gap-1.5">
-              <p className="text-[11px] font-semibold text-muted uppercase tracking-wider">
-                Business Status
-              </p>
-              <Info size={12} className="text-muted" />
-            </div>
-            <div className="absolute left-0 top-full mt-2 w-56 p-2.5 bg-background border border-border rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-20 pointer-events-none">
-              <p className="text-[11px] text-muted font-normal leading-relaxed">
-                {!healthScoreAvailable
-                  ? "Risk belum tersedia karena sentiment tervalidasi belum tersedia."
-                  : "Status risiko dihitung dari sentiment tervalidasi dan tren permintaan."}
-              </p>
-            </div>
-          </div>
-          <div>
-            {insight ? (
-              <div
-                className={`w-full py-2 px-4 rounded-lg border ${riskColor(displayedRisk)} flex items-center justify-between`}
-              >
-                <span className="text-sm font-semibold">
-                  {riskLabel(displayedRisk)}
-                </span>
-                <span className="text-xs opacity-80">
-                  {displayedRisk === "unavailable"
-                    ? "—"
-                    : displayedRisk === "high"
-                    ? "⚠️"
-                    : displayedRisk === "medium"
-                      ? "⚡"
-                      : "✅"}
-                </span>
-              </div>
-            ) : (
-              <span className="text-sm text-muted">—</span>
-            )}
-          </div>
-        </div>
-
-        {/* KARTU 2: Product Selector */}
-        <div className="glass-card border border-border rounded-xl p-5 flex flex-col justify-between gap-4">
-          <div className="flex items-center h-7">
-            <p className="text-[11px] font-semibold text-muted uppercase tracking-wider">
-              Produk Aktif
+    <section className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm">
+      <div className="flex flex-col gap-4 border-b border-border/80 px-4 py-4 sm:px-5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-tertiary/20 bg-tertiary/10 text-tertiary">
+            <Activity size={19} />
+          </span>
+          <div className="min-w-0">
+            <h1 className="text-base font-semibold tracking-tight text-foreground">
+              Ringkasan bisnis
+            </h1>
+            <p className="mt-1 text-xs text-muted">
+              Kondisi dan ketersediaan data produk yang sedang dianalisis.
             </p>
           </div>
-          <div className="relative w-full">
+        </div>
+
+        <label className="block w-full lg:max-w-xs">
+          <span className="mb-1.5 block text-[10px] font-semibold uppercase tracking-[0.12em] text-muted">
+            Produk yang dianalisis
+          </span>
+          <span className="relative block">
             <select
               value={selectedProduct}
-              onChange={(e) => onProductChange(e.target.value)}
-              className="w-full bg-card/80 hover:bg-card border border-border rounded-lg px-3 py-2 text-sm text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all appearance-none pr-8 cursor-pointer truncate"
+              onChange={(event) => onProductChange(event.target.value)}
+              aria-label="Pilih produk yang dianalisis"
+              className="h-10 w-full appearance-none rounded-xl border border-border bg-background px-3 pr-10 text-sm text-foreground outline-none transition hover:border-primary/50 focus:border-primary focus:ring-2 focus:ring-primary/20"
             >
-              {products.map((p) => {
-                const maxLength = 35;
-                const truncatedName =
-                  p.name.length > maxLength
-                    ? p.name.substring(0, maxLength) + "..."
-                    : p.name;
-                return (
-                  <option
-                    key={p.id}
-                    value={p.id}
-                    title={p.name}
-                    className="bg-card text-foreground"
-                  >
-                    {truncatedName}
-                  </option>
-                );
-              })}
+              {products.map((product) => (
+                <option key={product.id} value={product.id}>
+                  {product.name}
+                </option>
+              ))}
             </select>
-            <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-muted">
-              <ChevronDown size={16} />
-            </div>
-          </div>
-        </div>
+            <ChevronDown
+              size={15}
+              className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted"
+            />
+          </span>
+        </label>
+      </div>
 
-        {/* KARTU 3: Health Score (dengan Progress Bar) */}
-        <div className="glass-card border border-border rounded-xl p-5 flex flex-col justify-between gap-3 relative">
-          <div className="flex items-center justify-between h-7">
-            <div className="flex items-center gap-1.5 group cursor-help relative">
-              <p className="text-[11px] font-semibold text-muted uppercase tracking-wider">
-                Health Score
-              </p>
-              <Info size={12} className="text-muted" />
-              <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 w-56 p-2.5 bg-background border border-border rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-20 pointer-events-none">
-                <p className="text-[11px] text-muted font-normal leading-relaxed">
-                  Metrik kesehatan produk berskala 0-100. Dihitung otomatis oleh
-                  AI berdasarkan rasio sentimen pelanggan dan stabilitas
-                  penjualan.
+      <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-3 sm:p-5">
+        <MetricCard
+          label="Business status"
+          value={riskLabel}
+          helper={
+            healthScoreAvailable
+              ? "Berdasarkan analisis sentimen dan konteks penjualan."
+              : "Belum cukup data untuk menilai kondisi bisnis."
+          }
+          icon={<Sparkles size={15} />}
+          accent={riskAccent}
+        />
+        <MetricCard
+          label="Health score"
+          value={
+            healthScoreAvailable
+              ? `${insight.health_score}/100`
+              : "Belum dihitung"
+          }
+          helper={
+            healthScoreAvailable
+              ? insight.health_label || "Skor kesehatan produk."
+              : "Memerlukan data sentimen yang tervalidasi."
+          }
+          icon={<HeartPulse size={15} />}
+          accent={healthScoreAvailable ? "text-foreground" : "text-muted"}
+        />
+        <MetricCard
+          label="Produk dianalisis"
+          value="1 produk"
+          helper="Produk terpilih sebagai fokus analisis."
+          icon={<Package size={15} />}
+        />
+      </div>
+
+      <div className="px-4 pb-4 sm:px-5 sm:pb-5">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h2 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted">
+            Ketersediaan sumber data
+          </h2>
+          <span className="text-[10px] text-muted">Status koneksi dataset</span>
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <AvailabilityItem
+            available
+            label="Dataset penjualan (SALES)"
+            detail="Produk terdaftar dengan sumber dataset penjualan. Transaksi valid ditampilkan pada ringkasan permintaan."
+            icon={<Database size={17} />}
+          />
+          <AvailabilityItem
+            available={reviewAvailable}
+            label="Ulasan pelanggan (REVIEW)"
+            detail={
+              reviewAvailable
+                ? "Konteks ulasan telah dipetakan ke produk ini."
+                : "Tambahkan dan petakan dataset ulasan untuk mengaktifkan analisis sentimen dan keluhan."
+            }
+            icon={<MessageSquareText size={17} />}
+          />
+        </div>
+        {!reviewAvailable && (
+          <div className="mt-3 flex flex-col gap-3 rounded-xl border border-tertiary/20 bg-tertiary/5 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-start gap-2.5">
+              <Sparkles size={16} className="mt-0.5 shrink-0 text-tertiary" />
+              <div>
+                <p className="text-xs font-semibold text-foreground">
+                  Analisis pelanggan belum aktif
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                  Pemetaan dataset REVIEW diperlukan untuk menghasilkan
+                  sentimen, topik keluhan, dan health score.
                 </p>
               </div>
             </div>
-            {insight && (
-              <span
-                className={`text-[10px] font-bold px-2.5 py-1 rounded-md ${healthColor(insight.health_label ?? "")}`}
-              >
-                {insight.health_label ?? "—"}
-              </span>
-            )}
+            <Link
+              href="/dashboard/mappings"
+              className="inline-flex min-h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs font-semibold text-foreground transition hover:border-primary/50"
+            >
+              Kelola pemetaan <Upload size={12} />
+            </Link>
           </div>
-          <div className="flex flex-col gap-1.5">
-            <div className="flex justify-between items-baseline">
-              <p className="text-2xl font-bold text-foreground leading-none">
-                  {!healthScoreAvailable
-                    ? "—"
-                    : insight.health_score}
-              </p>
-              <span className="text-xs text-muted font-medium">
-                {!healthScoreAvailable ? "" : `/ 100`}
-              </span>
-            </div>
-            {/* Progress Bar */}
-            {healthScoreAvailable && insight?.health_score != null && (
-              <div className="w-full h-2 bg-card/80 rounded-full overflow-hidden">
-                <div
-                  className="h-full rounded-full transition-all duration-500"
-                  style={{
-                    width: `${Math.min(insight.health_score, 100)}%`,
-                    backgroundColor: getHealthColor(insight.health_score),
-                  }}
-                />
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* ─── EXECUTIVE SUMMARY ─── */}
-      <div className="pt-6">
-        {insight?.executive_summary ? (
-          <p className="text-sm text-foreground leading-relaxed">
-            {insight.executive_summary}
-          </p>
-        ) : (
-          <p className="text-sm text-muted leading-relaxed">
-            Produk ini belum memiliki insight. Pipeline AI mungkin masih
-            memproses data, atau belum ada ulasan/penjualan yang diupload untuk
-            produk ini.
-          </p>
         )}
-
-        {insight?.summary ? (
-          insight.summary !== insight.executive_summary && (
-            <div className="border-t border-border mt-3 pt-3">
-              <p className="text-xs text-muted leading-relaxed">
-                {insight.summary}
-              </p>
-            </div>
-          )
-        ) : (
-          <p className="text-xs text-muted leading-relaxed mt-2">
-            Upload ulasan dan data penjualan untuk produk ini agar AI dapat
-            menghasilkan insight.
-          </p>
-        )}
-
-        {/* Footer badges with Tooltips */}
-        <div className="flex flex-wrap items-center gap-3 mt-4">
-          <div className="group relative cursor-help flex items-center">
-            {insight?.llm_used === true ? (
-              <span className="inline-flex items-center gap-1.5 text-[10px] font-medium px-3 py-1 rounded-full bg-tertiary/20 text-tertiary">
-                <Cpu size={11} /> Qwen2.5 Enhanced
-                <Info size={12} className="text-muted" />
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 text-[10px] text-muted border border-border px-3 py-1 rounded-full bg-card/50">
-                Rule engine fallback
-                <Info size={12} className="text-muted" />
-              </span>
-            )}
-            <div className="absolute left-0 bottom-full mb-2 w-52 p-2.5 bg-background border border-border rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-10 pointer-events-none">
-              <p className="text-[11px] text-muted font-normal leading-relaxed">
-                {insight?.llm_used === true
-                  ? "Analisis teks ini dihasilkan oleh model AI Generatif (Qwen) untuk akurasi insight yang lebih mendalam."
-                  : "Insight ini dihasilkan oleh sistem algoritma standar karena batas penggunaan AI generatif telah tercapai atau tidak stabil."}
-              </p>
-            </div>
-          </div>
-
-          {insight && (
-            <div className="group relative cursor-help flex items-center">
-              <span className="text-[10px] font-medium text-muted flex items-center gap-1 bg-card px-3 py-1 rounded-full border border-border">
-                {insight.confidence == null
-                  ? "Confidence: Belum tersedia"
-                  : `Confidence: ${insight.confidence.toFixed(1)}%`}
-                <Info size={10} className="text-muted ml-0.5" />
-              </span>
-              <div className="absolute left-0 bottom-full mb-2 w-64 p-2.5 bg-background border border-border rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-10 pointer-events-none">
-                <p className="text-[11px] text-muted font-normal leading-relaxed">
-                  {insight.confidence_context?.message ??
-                    "Confidence dihitung dari Validation WAPE. Nilai 0% berarti hasil validasi menunjukkan reliabilitas rendah; nilai null berarti confidence belum tersedia."}
-                </p>
-                {insight.validation?.wape != null && (
-                  <p className="text-[10px] text-muted mt-1">
-                    Validation WAPE: {insight.validation.wape.toFixed(2)}% · {insight.validation.n_predictions} titik validasi
-                  </p>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
       </div>
-    </div>
+    </section>
   );
 }

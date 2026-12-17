@@ -9,6 +9,13 @@
   "lockFunction": "public.mf02_lock_insight_inputs(jsonb)",
   "schema": "public",
   "serverVersionNum": 180002,
-  "allowedDatabaseOwners": ["juchase", "postgres"],
-  "allowedObjectOwners": ["juchase", "postgres", "nusantara_mf02_migrator"]
+  "allowedDatabaseOwners": [
+    "juchase",
+    "postgres"
+  ],
+  "allowedObjectOwners": [
+    "juchase",
+    "postgres",
+    "nusantara_mf02_migrator"
+  ]
 }

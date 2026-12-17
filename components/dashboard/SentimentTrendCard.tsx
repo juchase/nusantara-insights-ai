@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { TrendingUp, TrendingDown, Minus, Info } from "lucide-react";
 import { SentimentTrend } from "@/types/insight";
 import SentimentTrendCardSkeleton from "@/components/dashboard/skeleton/SentimentTrendCardSkeleton";
@@ -63,6 +64,12 @@ export default function SentimentTrendCard({
         <p className="text-xs text-muted">
           {data.message ?? "Belum ada data tren"}
         </p>
+        <Link
+          href="/dashboard/reviews"
+          className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-primary transition hover:underline"
+        >
+          Lihat analisis sentimen →
+        </Link>
       </div>
     );
   }
@@ -177,6 +184,13 @@ export default function SentimentTrendCard({
         />
         <p className={`text-xs font-medium ${cfg.className}`}>{data.message}</p>
       </div>
+
+      <Link
+        href="/dashboard/reviews"
+        className="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-primary transition hover:underline"
+      >
+        Lihat analisis sentimen →
+      </Link>
     </div>
   );
 }

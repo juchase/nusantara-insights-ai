@@ -30,7 +30,7 @@ export async function GET() {
       prisma.product.findMany({
         where: {
           userId: session.user.id,
-          dataset: { ownerUserId: session.user.id, status: "PROCESSED", type: { in: ["REVIEW", "SALES"] } },
+          dataset: { ownerUserId: session.user.id, status: { in: ["PROCESSED", "PARTIAL"] }, type: { in: ["REVIEW", "SALES"] }, OR: [{ status: "PROCESSED" }, { status: "PARTIAL", rowsAccepted: { gt: 0 } }] },
         },
         select: {
           id: true,
@@ -38,7 +38,7 @@ export async function GET() {
           category: true,
           externalProductKey: true,
           datasetId: true,
-          dataset: { select: { id: true, type: true, status: true, displayName: true } },
+          dataset: { select: { id: true, type: true, status: true, rowsAccepted: true, displayName: true } },
         },
         orderBy: [{ name: "asc" }, { id: "asc" }],
       }),
@@ -84,16 +84,25 @@ export async function POST(request: NextRequest) {
       }
       const [reviewProduct, salesProduct] = await Promise.all([
         tx.product.findFirst({
-          where: { id: reviewProductKey, userId: session.user.id, datasetId: reviewDatasetKey, dataset: { type: "REVIEW", status: "PROCESSED", ownerUserId: session.user.id } },
-          select: { id: true, userId: true, datasetId: true, dataset: { select: { id: true, ownerUserId: true, type: true, status: true } } },
+          where: { id: reviewProductKey, userId: session.user.id, datasetId: reviewDatasetKey, dataset: { type: "REVIEW", status: { in: ["PROCESSED", "PARTIAL"] }, ownerUserId: session.user.id, OR: [{ status: "PROCESSED" }, { status: "PARTIAL", rowsAccepted: { gt: 0 } }] } },
+          select: { id: true, name: true, externalProductKey: true, userId: true, datasetId: true, dataset: { select: { id: true, ownerUserId: true, type: true, status: true, rowsAccepted: true } } },
         }),
         tx.product.findFirst({
-          where: { id: salesProductKey, userId: session.user.id, datasetId: salesDatasetKey, dataset: { type: "SALES", status: "PROCESSED", ownerUserId: session.user.id } },
-          select: { id: true, userId: true, datasetId: true, dataset: { select: { id: true, ownerUserId: true, type: true, status: true } } },
+          where: { id: salesProductKey, userId: session.user.id, datasetId: salesDatasetKey, dataset: { type: "SALES", status: { in: ["PROCESSED", "PARTIAL"] }, ownerUserId: session.user.id, OR: [{ status: "PROCESSED" }, { status: "PARTIAL", rowsAccepted: { gt: 0 } }] } },
+          select: { id: true, name: true, externalProductKey: true, userId: true, datasetId: true, dataset: { select: { id: true, ownerUserId: true, type: true, status: true, rowsAccepted: true } } },
         }),
       ]);
       if (!isEligibleProductMappingPair(reviewProduct, salesProduct, session.user.id)) {
-        throw new Error("MF02_MAPPING_DATASET_NOT_READY");
+        const identityMismatch = reviewProduct && salesProduct &&
+          reviewProduct.userId === session.user.id &&
+          salesProduct.userId === session.user.id &&
+          reviewProduct.dataset?.type === "REVIEW" &&
+          salesProduct.dataset?.type === "SALES" &&
+          reviewProduct.dataset?.ownerUserId === session.user.id &&
+          salesProduct.dataset?.ownerUserId === session.user.id &&
+          ["PROCESSED", "PARTIAL"].includes(reviewProduct.dataset?.status ?? "") &&
+          ["PROCESSED", "PARTIAL"].includes(salesProduct.dataset?.status ?? "");
+        throw new Error(identityMismatch ? "MF02_MAPPING_PRODUCT_MISMATCH" : "MF02_MAPPING_DATASET_NOT_READY");
       }
       return tx.productMapping.create({
         data: {
@@ -110,8 +119,11 @@ export async function POST(request: NextRequest) {
     });
     return NextResponse.json({ data: mapping }, { status: 201 });
   } catch (error: unknown) {
+    if (error instanceof Error && error.message === "MF02_MAPPING_PRODUCT_MISMATCH") {
+      return NextResponse.json({ error: "Produk REVIEW dan SALES tidak cocok. Cocokkan kunci produk eksternal; jika salah satu tidak tersedia, nama produk harus sama." }, { status: 409 });
+    }
     if (error instanceof Error && error.message === "MF02_MAPPING_DATASET_NOT_READY") {
-      return NextResponse.json({ error: "Produk hanya dapat dipetakan dari Dataset PROCESSED milik Anda dengan tipe yang sesuai" }, { status: 409 });
+      return NextResponse.json({ error: "Produk hanya dapat dipetakan dari Dataset PROCESSED atau PARTIAL yang memiliki baris diterima, milik Anda, dengan tipe yang sesuai" }, { status: 409 });
     }
     if (errorCode(error) === "P2002") return NextResponse.json({ error: "Produk sudah memiliki mapping aktif pada cakupan dataset ini" }, { status: 409 });
     console.error("ProductMapping creation failed", { code: errorCode(error) ?? "unexpected" });

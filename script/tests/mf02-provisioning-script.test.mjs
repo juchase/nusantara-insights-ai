@@ -66,8 +66,11 @@ test("final SQL assertions validate effective privilege boundaries without touch
   assert.match(source, /pg_get_userbyid\(x\.grantor\) IS DISTINCT FROM 'nusantara_mf02_lock_owner'/);
   assert.match(source, /lock owner column privilege set is invalid/);
   assert.match(source, /lock owner has unexpected table-level privilege/);
-  assert.match(source, /GRANT SELECT \(id, "ownerUserId", "reviewProductId", "salesProductId"[\s\S]*?TO nusantara_mf02_test/);
-  assert.match(source, /GRANT USAGE ON TYPE public\."ProductMappingStatus" TO nusantara_mf02_test/);
+  assert.match(source, /GRANT SELECT \([\s\S]*?ON TABLE public\."ProductMapping" TO nusantara_mf02_test/);
+  assert.match(source, /GRANT INSERT \([\s\S]*?ON TABLE public\."ProductMapping" TO nusantara_mf02_test/);
+  assert.match(source, /GRANT UPDATE \(status, "updatedAt"\) ON TABLE public\."ProductMapping" TO nusantara_mf02_test/);
+  assert.match(source, /GRANT INSERT \([\s\S]*?ON TABLE public\."ProductMappingStatusEvent" TO nusantara_mf02_test/);
+  assert.match(source, /GRANT USAGE ON TYPE public\."ProductMappingStatus", public\."MappingActorType" TO nusantara_mf02_test/);
   assert.match(source, /item.relname='ProductMapping' AND item.privilege_name='SELECT'/);
   assert.match(source, /MF-02 approved source lock function ACL is invalid/);
   const functionBodiesRemoved = source.replace(
@@ -186,8 +189,10 @@ test("the exact SECURITY DEFINER lock function preserves the producer lock set w
   assert.doesNotMatch(lockFunction, /RETURN QUERY|RETURNS SETOF|RETURNS TABLE/i,
     "only a validation status is returned; source rows are not exposed");
   assert.match(source, /GRANT EXECUTE ON FUNCTION public\.mf02_lock_insight_inputs\(jsonb\) TO nusantara_mf02_test/);
-  assert.doesNotMatch(source, /GRANT\s+UPDATE\s*\([^)]*\)\s+ON TABLE\s+public\."(?:Product|Dataset|ProductMapping|Sales|Prediction|ForecastModelSelection|Review|KeywordSummary)"\s+TO nusantara_mf02_test/i,
-    "runtime receives no source-table UPDATE grant");
+  assert.doesNotMatch(source, /GRANT\s+UPDATE\s*\([^)]*\)\s+ON TABLE\s+public\."(?:Product|Dataset|Sales|Prediction|ForecastModelSelection|Review|KeywordSummary)"\s+TO nusantara_mf02_test/i,
+    "runtime receives no unrelated source-table UPDATE grant");
+  assert.match(source, /item.relname='ProductMapping' AND item.privilege_name='UPDATE' AND item.attname=ANY\(ARRAY\['status','updatedAt'\]\)/);
+  assert.match(source, /item.relname='ProductMappingStatusEvent' AND item.privilege_name='INSERT'/);
   for (const field of ["session_user", "current_user", "function_owner", "proacl", "acl_entries",
     "runtime_has_execute", "public_acl_has_execute", "runtime_acl_entries_valid"]) {
     assert.ok(source.includes(`'${field}'`), `safe function ACL diagnostic must include ${field}`);
@@ -252,4 +257,23 @@ test("diagnoses type ACL source before idempotently revoking only target PUBLIC 
     "diagnostic, source gate, cleanup, and strict assertion all exclude array rows");
   assert.match(source, /GRANT USAGE ON TYPE[\s\S]*?public\."NotificationOutboxStatus"[\s\S]*?TO nusantara_mf02_test;/,
     "the ten approved runtime enum grants remain present");
+});
+
+
+test("mapping revoke trigger uses a narrowly privileged SECURITY DEFINER owner", () => {
+  const start = source.indexOf("CREATE OR REPLACE FUNCTION public.mf02_mapping_event_stale()");
+  const end = source.indexOf("$mf02_mapping_event_stale$;", start);
+  assert.ok(start >= 0 && end > start, "mapping lifecycle trigger function must be provisioned");
+  const fn = source.slice(start, end + "$mf02_mapping_event_stale$;".length);
+  assert.match(fn, /SECURITY DEFINER/);
+  assert.match(fn, /SET search_path = pg_catalog, public, pg_temp/);
+  assert.match(fn, /OLD\.status = 'VALIDATED' AND NEW\.status = 'REVOKED'/);
+  assert.match(fn, /UPDATE public\."Insight"/);
+  assert.match(fn, /"isActive" = FALSE, "isStale" = TRUE/);
+  assert.match(source, /GRANT INSERT \(id, "productMappingId", "ownerUserId", "actorUserId", "actorType", "fromStatus", "toStatus", reason, "mappingVersion"\)[\s\S]*?TO nusantara_mf02_lock_owner/);
+  assert.match(source, /GRANT UPDATE \(id, "isActive", "isStale", "staleAt", "staleReason", "updatedAt"\)[\s\S]*?TO nusantara_mf02_lock_owner/);
+  assert.match(source, /REVOKE EXECUTE ON FUNCTION public\.mf02_mapping_event_stale\(\) FROM PUBLIC/);
+  assert.match(source, /mapping lifecycle trigger function definition is invalid/);
+  assert.ok(!MF02_INTEGRATION_TARGET.allowedObjectOwners.includes("nusantara_mf02_lock_owner"),
+    "the dedicated lock owner is validated through its exact approved function ownership, not the generic object-owner allowlist");
 });

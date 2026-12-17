@@ -160,7 +160,7 @@ export default function SalesChart({
           {isMVA && (
             <Area
               type="monotone"
-              dataKey={(d: any) => [d.lower, d.upper]}
+              dataKey={(d: ForecastPoint) => [d.lower, d.upper]}
               name="Rentang Estimasi"
               stroke="none"
               fill="rgba(0,155,119,0.12)"

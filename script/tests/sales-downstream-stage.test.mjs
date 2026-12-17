@@ -62,6 +62,7 @@ function createSalesStagePrisma({
   now = new Date(Date.now() + 60_000),
   runStatus = "COMPLETED",
   mappings = [],
+  raceWinnerOnCreateMany = false,
 } = {}) {
   const state = {
     now: new Date(now),
@@ -163,22 +164,39 @@ function createSalesStagePrisma({
             : null,
         };
       },
-      async create({ data }) {
-        if (findStageByTaskKey(data.taskKey)) {
-          const error = new Error("duplicate task key");
-          error.code = "P2002";
-          throw error;
+      async createMany({ data, skipDuplicates }) {
+        let count = 0;
+        if (raceWinnerOnCreateMany) {
+          raceWinnerOnCreateMany = false;
+          const winnerData = data[0];
+          const id = "stage-concurrent-winner";
+          state.stages.set(id, {
+            id,
+            ...clone(winnerData),
+            errorCategory: null,
+            createdAt: clone(state.now),
+            updatedAt: clone(state.now),
+          });
         }
-        const id = `stage-${state.stages.size + 1}`;
-        const stage = {
-          id,
-          ...clone(data),
-          errorCategory: null,
-          createdAt: clone(state.now),
-          updatedAt: clone(state.now),
-        };
-        state.stages.set(id, stage);
-        return clone(stage);
+        for (const item of data) {
+          if (findStageByTaskKey(item.taskKey)) {
+            if (skipDuplicates) continue;
+            const error = new Error("duplicate task key");
+            error.code = "P2002";
+            throw error;
+          }
+          const id = `stage-${state.stages.size + 1}`;
+          const stage = {
+            id,
+            ...clone(item),
+            errorCategory: null,
+            createdAt: clone(state.now),
+            updatedAt: clone(state.now),
+          };
+          state.stages.set(id, stage);
+          count += 1;
+        }
+        return { count };
       },
       async updateMany({ where, data }) {
         let count = 0;
@@ -449,6 +467,11 @@ test("SALES stage enqueue creates deterministic FORECAST D/W and SALES_ONLY INSI
       stageType: stage.stageType,
       frequency: stage.frequency,
       checksum: "checksum-1",
+      ...(stage.stageType === "INSIGHT" ? {
+        scope: stage.scope,
+        productMappingId: stage.productMappingId,
+        mappingVersion: stage.mappingVersion,
+      } : {}),
     }));
     assert.equal(stage.taskKey, salesStageTaskKey({
       uploadRunId: "run-1",
@@ -479,6 +502,50 @@ test("INSIGHT stage uses MAPPED_COMBINED with mapping id and version for one val
   assert.ok(insight.nextAttemptAt instanceof Date);
   assert.equal(stages.find((stage) => stage.stageType === "FORECAST").scope, null);
   assert.equal(state.stages.get(insight.id).scope, "MAPPED_COMBINED");
+});
+
+test("mapping validated after SALES upload creates a distinct MAPPED_COMBINED Insight stage", async () => {
+  const { prisma, state } = createSalesStagePrisma();
+  const initial = await enqueueSalesDownstreamStages(prisma, {
+    uploadRunId: "run-1", ownerUserId: "owner-1", productIds: ["product-1"],
+  });
+  const salesOnly = initial.find((stage) => stage.stageType === "INSIGHT");
+  assert.equal(salesOnly.scope, "SALES_ONLY");
+
+  state.mappings.push(validatedMapping({ id: "mapping-after-upload", version: 3 }));
+  const afterValidation = await enqueueSalesDownstreamStages(prisma, {
+    uploadRunId: "run-1", ownerUserId: "owner-1", productIds: ["product-1"],
+  });
+  const combined = afterValidation.find((stage) => stage.stageType === "INSIGHT");
+  assert.equal(combined.scope, "MAPPED_COMBINED");
+  assert.equal(combined.productMappingId, "mapping-after-upload");
+  assert.equal(combined.mappingVersion, 3);
+  assert.notEqual(combined.id, salesOnly.id);
+  assert.equal(state.stages.size, 4, "forecast stages reused and a mapping-specific Insight stage added");
+});
+
+test("a queued SALES_ONLY stage is rejected after the product gains a validated mapping", async () => {
+  const { prisma, state } = createSalesStagePrisma();
+  const stages = await enqueueSalesDownstreamStages(prisma, {
+    uploadRunId: "run-1", ownerUserId: "owner-1", productIds: ["product-1"],
+  });
+  const dailyForecast = stages.find((stage) => stage.stageType === "FORECAST" && stage.frequency === "D");
+  const salesOnlyInsight = stages.find((stage) => stage.stageType === "INSIGHT");
+  state.stages.set(dailyForecast.id, { ...state.stages.get(dailyForecast.id), status: "COMPLETED" });
+  state.mappings.push(validatedMapping({ id: "mapping-now-validated", version: 2 }));
+
+  let requestCalled = false;
+  const result = await processNextInsightStage({
+    prisma,
+    stageId: salesOnlyInsight.id,
+    requestInsight: async () => {
+      requestCalled = true;
+      return { ok: true, response: new Response("{}", { status: 200 }) };
+    },
+  });
+  assert.equal(result.status, "failed");
+  assert.equal(requestCalled, false);
+  assert.equal(state.stages.get(salesOnlyInsight.id).status, "FAILED");
 });
 
 test("ambiguous or inconsistent validated mapping fails closed before insert", async () => {
@@ -542,6 +609,25 @@ test("claim query enforces Forecast Daily dependency for uploadRun, owner, datas
   assert.match(routeSource, /import \{ enqueueSalesDownstreamStages \} from "@\/lib\/sales-downstream-stage\.mjs"/);
   assert.match(routeSource, /enqueueSalesDownstreamStages\(tx, \{/);
   assert.doesNotMatch(routeSource, /stageType:\s*"FORECAST"/);
+  const mappingRouteSource = readRoute(
+    fileURLToPath(new URL("../../app/api/product-mappings/[mappingId]/route.ts", import.meta.url)),
+    "utf8",
+  );
+  assert.match(mappingRouteSource, /enqueueSalesDownstreamStages\(tx, \{/);
+  assert.match(mappingRouteSource, /status === "VALIDATED"/);
+  assert.match(mappingRouteSource, /datasetId_ownerUserId/);
+});
+
+test("concurrent taskKey winner is read safely without a transaction-aborting unique violation", async () => {
+  const { prisma, state } = createSalesStagePrisma({ raceWinnerOnCreateMany: true });
+  const stages = await enqueueSalesDownstreamStages(prisma, {
+    uploadRunId: "run-1",
+    ownerUserId: "owner-1",
+    productIds: ["product-1"],
+  });
+  assert.equal(stages.length, 3);
+  assert.equal(stages[0].id, "stage-concurrent-winner");
+  assert.equal(state.stages.size, 3);
 });
 
 test("repeated SALES enqueue is idempotent and does not duplicate stages", async () => {

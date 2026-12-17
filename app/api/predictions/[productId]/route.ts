@@ -2,6 +2,8 @@ import { prisma } from "@/lib/prisma";
 import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "../../auth/[...nextauth]/route";
+import { buildForecastSelectionView } from "@/lib/forecast-selection-view.mjs";
+import { resolveForecastReliability } from "@/lib/forecast-reliability";
 
 export async function GET(
   req: NextRequest,
@@ -33,6 +35,23 @@ export async function GET(
       orderBy: { predictionDate: "asc" },
     }),
   ]);
+  const latestPrediction = predictions.reduce<(typeof predictions)[number] | null>(
+    (latest, item) => {
+      if (!latest) return item;
+      if (item.createdAt.getTime() !== latest.createdAt.getTime()) {
+        return item.createdAt > latest.createdAt ? item : latest;
+      }
+      return item.predictionDate > latest.predictionDate ? item : latest;
+    },
+    null,
+  );
+  const metadataFrequency: "D" | "W" | undefined =
+    freq ??
+    (latestPrediction?.freq === "W" ? "W" : latestPrediction?.freq === "D" ? "D" : undefined);
+  const reliability = metadataFrequency
+    ? await resolveForecastReliability(productId, metadataFrequency, latestPrediction)
+    : buildForecastSelectionView(null, null, "D");
+
   const lastActualDate = sales.length
     ? sales[sales.length - 1].date.toISOString().slice(0, 10)
     : null;
@@ -40,5 +59,11 @@ export async function GET(
     ? predictions.reduce((latest, item) => item.createdAt > latest ? item.createdAt : latest, predictions[0].createdAt).toISOString()
     : null;
 
-  return NextResponse.json({ sales, predictions, lastActualDate, forecastGeneratedAt });
+  return NextResponse.json({
+    sales,
+    predictions,
+    lastActualDate,
+    forecastGeneratedAt,
+    ...reliability,
+  });
 }

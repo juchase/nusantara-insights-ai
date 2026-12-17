@@ -7,11 +7,11 @@ export type ProductInsightContext = {
   scope: string;
   riskLevel: string;
   dominantIssue: string;
-  updatedAt: Date | string;
+  updatedAt: Date | string | null;
   frequency: string | null;
   freq: string | null;
   productMappingId: string | null;
-  generationId: string;
+  generationId: string | null;
   provenance: null | {
     mappingVersion: number;
     validatedAt: Date;
@@ -24,4 +24,9 @@ export type ProductInsightContext = {
 export function buildProductInsightContexts(
   insights: any[],
   ownerUserId: string,
+): ProductInsightContext[];
+
+export function addWeeklyGenerationOptions(
+  contexts: ProductInsightContext[],
+  options?: { hasSales?: boolean },
 ): ProductInsightContext[];

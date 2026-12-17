@@ -12,18 +12,24 @@ export default function DashboardLayout({
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   return (
-    <div className="min-h-screen h-screen bg-background flex overflow-x-hidden text-foreground">
+    <div className="flex h-screen min-h-0 overflow-hidden bg-background text-foreground">
       <Sidebar
         collapsed={collapsed}
-        onToggleCollapse={() => setCollapsed((p) => !p)}
+        onToggleCollapse={() => setCollapsed((previous) => !previous)}
         mobileOpen={mobileSidebarOpen}
         onNavigate={() => setMobileSidebarOpen(false)}
       />
 
-      <div className="flex-1 min-w-0 flex flex-col">
-        <Topbar onMobileMenuClick={() => setMobileSidebarOpen((p) => !p)} />
-        <main className="flex-1 overflow-y-auto mx-auto w-full max-w-[1440px] px-3 pb-8 sm:px-5 md:px-6 lg:px-8 lg:pb-10">
-          {children}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Topbar
+          onMobileMenuClick={() =>
+            setMobileSidebarOpen((previous) => !previous)
+          }
+        />
+        <main className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+          <div className="mx-auto w-full max-w-[1600px] px-4 pb-8 pt-5 sm:px-6 sm:pb-10 sm:pt-6 lg:px-8 lg:pb-12 lg:pt-8 xl:px-10">
+            {children}
+          </div>
         </main>
       </div>
     </div>

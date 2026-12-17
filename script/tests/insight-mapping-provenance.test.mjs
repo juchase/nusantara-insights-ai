@@ -96,3 +96,16 @@ test("snapshot SALES_ONLY tidak membaca Review meski mapping tervalidasi muncul 
     { allowed: true, reviewProductId: null },
   );
 });
+
+test("Insight mapped provenance accepts PARTIAL datasets only when rows were accepted", () => {
+  const partialMapping = {
+    ...base.mapping,
+    reviewDataset: { ...base.mapping.reviewDataset, status: "PARTIAL", rowsAccepted: 5 },
+    salesDataset: { ...base.mapping.salesDataset, status: "PARTIAL", rowsAccepted: 2 },
+  };
+  assert.equal(hasValidCombinedInsightProvenance(base.insight, partialMapping, owner), true);
+  assert.equal(hasValidCombinedInsightProvenance(base.insight, {
+    ...partialMapping,
+    reviewDataset: { ...partialMapping.reviewDataset, rowsAccepted: 0 },
+  }, owner), false);
+});

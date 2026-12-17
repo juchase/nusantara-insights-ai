@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { buildProductInsightContexts } from "../../lib/product-insight-contexts.mjs";
+import {
+  addWeeklyGenerationOptions,
+  buildProductInsightContexts,
+} from "../../lib/product-insight-contexts.mjs";
 import { buildProductRoleFilters } from "../../lib/product-dataset-role-counts.mjs";
 
 const owner = "owner-1";
@@ -217,4 +220,34 @@ test("GET /api/products keeps legacy insights and returns the full contexts list
   assert.match(route, /buildProductRoleFilters\(ownerUserId\)/);
   assert.doesNotMatch(route, /analyzedReviewCounts|sentiment:\s*\{\s*in:/);
   assert.match(route, /buildProductInsightContexts\(\s*product\.insights\s*\?\?\s*\[\],\s*ownerUserId,?\s*\)/);
+});
+
+
+test("weekly generation options are exposed for SALES products without inventing mappings", () => {
+  const daily = buildProductInsightContexts([salesInsight(), mappedInsight()], owner);
+  const contexts = addWeeklyGenerationOptions(daily, { hasSales: true });
+  assert.deepEqual(
+    contexts.filter((item) => item.frequency === "W").map((item) => [item.scope, item.productMappingId]),
+    [["MAPPED_COMBINED", "mapping-1"], ["SALES_ONLY", null]],
+  );
+  const weeklyMapped = contexts.find((item) => item.frequency === "W" && item.scope === "MAPPED_COMBINED");
+  assert.equal(weeklyMapped.generationId, null);
+  assert.equal(weeklyMapped.provenance.reviewProductId, "review-product-1");
+});
+
+test("weekly generation options are not exposed without SALES rows", () => {
+  const daily = buildProductInsightContexts([salesInsight(), mappedInsight()], owner);
+  assert.deepEqual(addWeeklyGenerationOptions(daily, { hasSales: false }), daily);
+});
+
+test("persisted weekly contexts are not duplicated by generation options", () => {
+  const dailyAndWeekly = buildProductInsightContexts([
+    salesInsight(),
+    mappedInsight(),
+    salesInsight({ id: "sales-weekly", freq: "W" }),
+    mappedInsight({ id: "mapped-weekly", freq: "W" }),
+  ], owner);
+  const contexts = addWeeklyGenerationOptions(dailyAndWeekly, { hasSales: true });
+  assert.equal(contexts.filter((item) => item.frequency === "W" && item.scope === "SALES_ONLY").length, 1);
+  assert.equal(contexts.filter((item) => item.frequency === "W" && item.scope === "MAPPED_COMBINED").length, 1);
 });
