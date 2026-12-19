@@ -4,12 +4,15 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   DEFAULT_PRODUCT_NAME,
+  dataThroughDateMatches,
   isValidSalesQuantity,
   MAX_CSV_RECORDS,
   MAX_DATABASE_INT,
   findDuplicateSalesRowIndexes,
+  parseDataThroughDate,
   readExternalProductKey,
   readProductName,
+  validateDataThroughDate,
 } from "../../lib/sales-upload-validation.mjs";
 
 const uploadRouteSource = readFileSync(
@@ -157,6 +160,77 @@ test("REVIEW CSV contract maps product and productId without changing SALES pars
   assert.equal(isValidSalesQuantity(salesRow.quantity), true);
   assert.match(uploadRouteSource, /readProductName\(normalized\)/);
   assert.match(uploadRouteSource, /readExternalProductKey\(normalized\)/);
+});
+
+test("dataThroughDate is optional, strict YYYY-MM-DD, and compared as UTC date-only", () => {
+  const now = new Date("2026-12-19T23:00:00.000+07:00");
+  assert.deepEqual(
+    validateDataThroughDate({ value: null, now }),
+    { ok: true, date: null, dateString: null, historical: false },
+  );
+  assert.deepEqual(
+    validateDataThroughDate({ value: "", now }),
+    { ok: true, date: null, dateString: null, historical: false },
+  );
+  for (const invalid of ["2026-12-1", "19/12/2026", "2026-02-30", "2026-12-19T00:00:00Z"]) {
+    const result = validateDataThroughDate({ value: invalid, now });
+    assert.equal(result.ok, false, invalid);
+    assert.equal(result.code, "DATA_THROUGH_DATE_INVALID", invalid);
+    assert.equal(parseDataThroughDate(invalid), null, invalid);
+  }
+  const valid = validateDataThroughDate({
+    value: "2026-12-18",
+    latestTransactionDate: new Date("2026-12-18T00:00:00.000Z"),
+    now,
+  });
+  assert.equal(valid.ok, true);
+  assert.equal(valid.dateString, "2026-12-18");
+  assert.equal(valid.historical, false);
+  const todayOperational = validateDataThroughDate({
+    value: "2026-12-19",
+    latestTransactionDate: new Date("2026-12-18T00:00:00.000Z"),
+    now,
+    historicalAuthorized: false,
+  });
+  assert.equal(todayOperational.ok, true);
+  assert.equal(todayOperational.historical, false);
+  const beforeLatest = validateDataThroughDate({
+    value: "2026-12-17",
+    latestTransactionDate: new Date("2026-12-18T00:00:00.000Z"),
+    now,
+  });
+  assert.equal(beforeLatest.ok, false);
+  assert.equal(beforeLatest.code, "DATA_THROUGH_DATE_BEFORE_LATEST_TRANSACTION");
+});
+
+test("future dataThroughDate requires explicit historical authorization", () => {
+  const now = new Date("2026-12-19T00:00:00.000Z");
+  const unauthorized = validateDataThroughDate({
+    value: "2026-12-20",
+    latestTransactionDate: new Date("2026-12-18T00:00:00.000Z"),
+    now,
+    historicalAuthorized: false,
+  });
+  assert.equal(unauthorized.ok, false);
+  assert.equal(unauthorized.code, "HISTORICAL_IMPORT_UNAUTHORIZED");
+  assert.equal(unauthorized.status, 403);
+  const authorized = validateDataThroughDate({
+    value: "2026-12-20",
+    latestTransactionDate: new Date("2026-12-18T00:00:00.000Z"),
+    now,
+    historicalAuthorized: true,
+  });
+  assert.equal(authorized.ok, true);
+  assert.equal(authorized.historical, true);
+  assert.equal(authorized.dateString, "2026-12-20");
+});
+
+test("retry watermark comparison treats NULL and non-NULL as different and same dates as equal", () => {
+  assert.equal(dataThroughDateMatches(null, null), true);
+  assert.equal(dataThroughDateMatches(undefined, null), true);
+  assert.equal(dataThroughDateMatches("2026-12-18", null), false);
+  assert.equal(dataThroughDateMatches(new Date("2026-12-18T00:00:00.000Z"), "2026-12-18"), true);
+  assert.equal(dataThroughDateMatches("2026-12-18", "2026-12-19"), false);
 });
 
 test("sales quantities fit the signed database integer range and CSV row cap is explicit", () => {

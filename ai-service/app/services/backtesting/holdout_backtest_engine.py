@@ -228,18 +228,23 @@ def run_holdout_rolling_origin_backtest(
                     "mae": np.nan,
                     "rmse": np.nan,
                     "wape": np.nan,
+                    "bias": np.nan,
                 })
 
-        # Actual observations from the completed evaluation fold
-        # become available only to the next forecast origin.
+        # Only observations strictly before the next forecast origin may
+        # enter the expanding history. This prevents leakage when
+        # step_size < horizon and avoids gaps when step_size > horizon.
+        next_origin = evaluation_start + step_size
+        available_end = min(next_origin, len(evaluation))
+        newly_available = evaluation_values[evaluation_start:available_end]
+        newly_available_dates = evaluation_dates[evaluation_start:available_end]
         history_values = np.concatenate([
             history_values,
-            actual,
+            newly_available,
         ])
-
         history_dates = np.concatenate([
             history_dates,
-            test_dates,
+            newly_available_dates,
         ])
 
         evaluation_start += step_size

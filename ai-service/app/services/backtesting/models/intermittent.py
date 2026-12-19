@@ -145,17 +145,20 @@ def tsb_forecast(
     alpha = _validate_alpha(alpha, "alpha")
     beta = _validate_alpha(beta, "beta")
 
-    occurrence = (values > 0).astype(float)
     nonzero_indices = np.flatnonzero(values > 0)
-
     if len(nonzero_indices) == 0:
         return _constant_forecast(0.0, horizon)
 
-    # Inisialisasi berdasarkan histori training.
-    probability = float(np.mean(occurrence))
-    demand_size = float(np.mean(values[values > 0]))
+    # Standard TSB initialization: demand size starts from the first non-zero
+    # demand, probability starts from the first period occurrence indicator.
+    # Recursion then starts at the second observation so initialization and
+    # update do not count the same period twice.
+    occurrence = (values > 0).astype(float)
+    probability = float(occurrence[0])
+    demand_size = float(values[int(nonzero_indices[0])])
 
-    for index, demand in enumerate(values):
+    for index in range(1, len(values)):
+        demand = float(values[index])
         event = occurrence[index]
 
         # Update probabilitas pada setiap periode.

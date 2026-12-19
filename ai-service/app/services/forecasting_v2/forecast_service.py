@@ -1,4 +1,5 @@
 from __future__ import annotations
+from datetime import date, datetime
 import numpy as np
 from sqlalchemy import text
 from app.utils.db import SessionLocal
@@ -8,6 +9,19 @@ from app.services.forecasting_v2.forecast_engine import generate_forecast
 from app.services.forecasting_v2.prediction_repository import aggregate_weekly_history, build_forecast_dates, get_daily_sales_history, save_predictions
 from app.services.forecasting_v2.selection_policy import datetime_to_iso
 from app.services.forecasting_v2.prediction_lock import acquire_prediction_generation_locks
+
+
+def _extract_data_through_date(row):
+    try:
+        if hasattr(row, "_mapping"):
+            value = row._mapping.get("data_through_date")
+        else:
+            value = row[1]
+    except Exception:
+        return None
+    if isinstance(value, (str, date, datetime)):
+        return value
+    return None
 
 def _calculate_growth(history_values, forecast_values):
     history = np.asarray(history_values, dtype=float); forecast = np.asarray(forecast_values, dtype=float)
@@ -24,7 +38,8 @@ def run_forecast_v2(product_id: str, frequency: str) -> dict:
         acquire_prediction_generation_locks(db, product_id, (frequency,))
         sales_product = db.execute(
             text('''
-                SELECT p.id FROM "Product" p
+                SELECT p.id, d."dataThroughDate" AS data_through_date
+                FROM "Product" p
                 JOIN "Dataset" d ON d.id=p."datasetId" AND d."ownerUserId"=p."userId"
                 WHERE p.id=:product_id AND d.type='SALES'
             '''),
@@ -32,12 +47,23 @@ def run_forecast_v2(product_id: str, frequency: str) -> dict:
         ).fetchone()
         if not sales_product:
             raise ValueError("Forecasting V2 requires a SALES dataset Product")
-        daily_history = get_daily_sales_history(db, product_id)
+        data_through_date = _extract_data_through_date(sales_product)
+        daily_history = get_daily_sales_history(
+            db,
+            product_id,
+            data_through_date=data_through_date,
+        )
         if daily_history.empty: raise ValueError(f"Tidak ada histori penjualan untuk produk {product_id}.")
         history = daily_history if frequency == "D" else aggregate_weekly_history(daily_history)
         if history.empty: raise ValueError("Histori penjualan kosong setelah preprocessing.")
         values = history["y"].to_numpy(dtype=float)
-        resolution = resolve_selection(db, product_id, frequency, values)
+        resolution = resolve_selection(
+            db,
+            product_id,
+            frequency,
+            values,
+            dates=history["ds"],
+        )
         result = generate_forecast(product_id, frequency, values, resolution.selection, resolution.strategy, resolution.fallback_required, resolution.evaluation_status)
         forecast_dates = build_forecast_dates(history["ds"].iloc[-1], frequency, len(result.forecast))
         model_version = f"forecasting_v2:{frequency}:{result.model_used}"

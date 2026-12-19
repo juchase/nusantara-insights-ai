@@ -180,9 +180,19 @@ def select_validation_models(
             })
             continue
 
-        selected = best
-        selection_reason = "best_validation_mae"
-        fallback_applied = False
+        naive_row = naive_rows.iloc[0]
+        best_model = str(best["model"]).strip().lower()
+        naive_name = str(naive_model).strip().lower()
+        if best_model != naive_name and float(best["mae"]) >= float(naive_row["mae"]):
+            # A tie or loss against Naive is not sufficient evidence to keep
+            # a more complex candidate; select the Naive baseline.
+            selected = naive_row
+            selection_reason = "naive_baseline_fallback"
+            fallback_applied = True
+        else:
+            selected = best
+            selection_reason = "best_validation_mae"
+            fallback_applied = False
 
         selections.append({
             "product_id": product_id,

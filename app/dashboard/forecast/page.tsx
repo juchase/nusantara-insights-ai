@@ -56,6 +56,7 @@ export default function ForecastPage() {
   const [fallbackUsed, setFallbackUsed] = useState(false);
   const [dataPoints, setDataPoints] = useState(0);
   const [lastActualDate, setLastActualDate] = useState<string | null>(null);
+  const [dataThroughDate, setDataThroughDate] = useState<string | null>(null);
   const [confidence, setConfidence] = useState<Confidence>(unavailableConfidence);
   const [validation, setValidation] = useState<Validation | null>(null);
   const [loading, setLoading] = useState(true);
@@ -84,14 +85,21 @@ export default function ForecastPage() {
   const fetchForecastData = useCallback(async (productId: string, frequency: "D" | "W") => {
     const response = await fetch(`/api/predictions/${encodeURIComponent(productId)}?freq=${frequency}`, { cache: "no-store" });
     if (!response.ok) throw new Error("Gagal mengambil histori dan prediksi dari database.");
-    const result = await response.json() as { sales: SalesPoint[]; predictions: PredictionPoint[]; lastActualDate?: string | null };
+    const result = await response.json() as {
+      sales: SalesPoint[];
+      predictions: PredictionPoint[];
+      lastActualDate?: string | null;
+      lastTransactionDate?: string | null;
+      dataThroughDate?: string | null;
+    };
     const sales = frequency === "W" ? aggregateWeeklySales(result.sales) : result.sales;
     const predictions = result.predictions.filter((point) => !point.freq || point.freq === frequency);
     const merged = mergeForecastData(sales, predictions) as ForecastPoint[];
     return {
       data: merged,
       growth: calculateGrowth(merged, frequency),
-      lastActualDate: result.lastActualDate ?? (result.sales.length ? result.sales[result.sales.length - 1].date.slice(0, 10) : null),
+      lastActualDate: result.lastActualDate ?? result.lastTransactionDate ?? (result.sales.length ? result.sales[result.sales.length - 1].date.slice(0, 10) : null),
+      dataThroughDate: result.dataThroughDate ?? null,
     };
   }, []);
 
@@ -122,6 +130,7 @@ export default function ForecastPage() {
         setForecastData(forecast.data);
         setGrowth(forecast.growth);
         setLastActualDate(forecast.lastActualDate);
+        setDataThroughDate(forecast.dataThroughDate);
         applySelection(selection);
       })
       .catch((err: unknown) => { if (active) setError(err instanceof Error ? err.message : "Gagal memuat forecast."); })
@@ -141,6 +150,7 @@ export default function ForecastPage() {
       setForecastData(forecast.data);
       setGrowth(forecast.growth);
       setLastActualDate(forecast.lastActualDate);
+      setDataThroughDate(forecast.dataThroughDate);
       setGenerationState("success");
     } catch (err) {
       setGenerationState("failed");
@@ -206,6 +216,9 @@ export default function ForecastPage() {
       {selectedProduct && <div className="glass-card border border-border p-5">
         <p className="text-sm font-medium text-foreground">{selectedName}</p>
         <p className="mt-1 text-xs text-muted">{loading ? "Memuat prediksi..." : `${forecastData.length} titik data · horizon ${horizonLabel}`}</p>
+        <p className="mt-1 text-xs text-muted">
+          Transaksi terakhir: {lastActualDate ?? "Belum tersedia"} · Data tersedia sampai: {dataThroughDate ?? "Belum ditentukan"}
+        </p>
         {modelUsed && <div className="mt-3 flex flex-wrap gap-2 text-xs">
           <span className="rounded-full bg-secondary/15 px-2.5 py-1 text-secondary">Model: {modelUsed}</span>
           {strategy && <span className="rounded-full bg-card px-2.5 py-1 text-muted">Sumber: {strategy === "static_registry" ? "Registry statis" : strategy === "adaptive_selection" ? "Evaluasi adaptif" : strategy}</span>}

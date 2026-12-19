@@ -109,7 +109,7 @@ class PredictionWriterCompatibilityTests(unittest.TestCase):
         source = (repo_root / "ai-service/app/services/forecasting_v2/forecast_service.py").read_text(encoding="utf-8")
         lock_at = source.index("acquire_prediction_generation_locks(db, product_id, (frequency,))")
         first_input_at = source.index("sales_product = db.execute")
-        history_at = source.index("get_daily_sales_history(db, product_id)")
+        history_at = source.index("get_daily_sales_history(")
         generation_at = source.index("generate_forecast(product_id")
         self.assertLess(lock_at, first_input_at)
         self.assertLess(lock_at, history_at)

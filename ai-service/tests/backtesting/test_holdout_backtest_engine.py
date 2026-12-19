@@ -88,6 +88,54 @@ def test_future_actuals_are_not_used_early():
     ]
 
 
+def test_overlapping_step_size_does_not_leak_future_actuals():
+    history, evaluation = make_data()
+    observed = []
+
+    def tracking_forecast(train, horizon):
+        observed.append([float(value) for value in train])
+        return np.repeat(train[-1], horizon)
+
+    _, metrics = run_holdout_rolling_origin_backtest(
+        history_df=history,
+        evaluation_df=evaluation,
+        models={"tracking": tracking_forecast},
+        horizon=3,
+        step_size=1,
+        min_train_size=10,
+    )
+
+    # At each origin only actuals before that origin are in history.
+    # len(eval)=10, horizon=3, step=1 => origins 0..7 (8 folds).
+    assert len(observed) == 8
+    for fold_index, train_values in enumerate(observed):
+        assert len(train_values) == 30 + fold_index
+        assert train_values[-1] == 29 + fold_index
+
+    assert metrics["status"].eq("success").all()
+
+
+def test_step_size_larger_than_horizon_keeps_gap_observations_in_history():
+    history, evaluation = make_data()
+    observed = []
+
+    def tracking_forecast(train, horizon):
+        observed.append(len(train))
+        return np.repeat(train[-1], horizon)
+
+    run_holdout_rolling_origin_backtest(
+        history_df=history,
+        evaluation_df=evaluation,
+        models={"tracking": tracking_forecast},
+        horizon=2,
+        step_size=4,
+        min_train_size=10,
+    )
+
+    # Evaluation has 10 rows, folds at starts 0, 4, 8 => train sizes 30, 34, 38.
+    assert observed == [30, 34, 38]
+
+
 def test_failed_model_does_not_stop_other_models():
     history, evaluation = make_data()
 

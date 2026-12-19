@@ -391,7 +391,13 @@ function createFakePrisma(seed = {}) {
   return { prisma, state };
 }
 
-function makeUploadRequest({ csv, datasetType = "REVIEW", uploadId = UPLOAD_ID }) {
+function makeUploadRequest({
+  csv,
+  datasetType = "REVIEW",
+  uploadId = UPLOAD_ID,
+  dataThroughDate,
+  headers = {},
+}) {
   const file = {
     name: datasetType === "SALES" ? "sales.csv" : "reviews.csv",
     size: Buffer.byteLength(csv, "utf8"),
@@ -404,11 +410,17 @@ function makeUploadRequest({ csv, datasetType = "REVIEW", uploadId = UPLOAD_ID }
     ["datasetType", datasetType],
     ["uploadId", uploadId],
   ]);
+  if (dataThroughDate !== undefined) entries.set("dataThroughDate", dataThroughDate);
   return {
+    headers: new Headers(headers),
     formData: async () => ({
       get: (key) => entries.get(key) ?? null,
     }),
   };
+}
+
+function dateOnlyOffset(days) {
+  return new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
 }
 
 function reviewCsv(rows) {
@@ -982,6 +994,188 @@ test("REVIEW finalization still enqueues Keyword Summary stages without SALES st
   assert.equal(internalServiceRequests.length, 0);
   assert.equal(body.keywordPipeline.status, "success");
   assert.equal(body.downstreamStages.length, 0);
+});
+
+test("SALES upload stores optional dataThroughDate and rejects invalid or pre-transaction values", async () => {
+  const latest = dateOnlyOffset(-2);
+  const coverage = dateOnlyOffset(-1);
+  const csv = [
+    "product,productId,date,quantity",
+    `"Produk Coverage",SKU-COVERAGE,${latest},12`,
+  ].join("\n");
+
+  const valid = loadUploadRoute();
+  const validResponse = await valid.post(makeUploadRequest({
+    csv,
+    datasetType: "SALES",
+    uploadId: "00000000-0000-4000-8000-000000000011",
+    dataThroughDate: coverage,
+  }));
+  assert.equal(validResponse.status, 200);
+  const stored = [...valid.state.dataset.values()][0];
+  assert.equal(new Date(stored.dataThroughDate).toISOString().slice(0, 10), coverage);
+  assert.equal(stored.sourceMetadata.dataThroughDateProvenance, "operational_upload");
+  assert.equal(validResponse.body.dataset.dataThroughDate, coverage);
+
+  for (const [label, dataThroughDate, expectedCode] of [
+    ["invalid-format", "2026/12/19", "DATA_THROUGH_DATE_INVALID"],
+    ["before-latest", dateOnlyOffset(-3), "DATA_THROUGH_DATE_BEFORE_LATEST_TRANSACTION"],
+  ]) {
+    const invalid = loadUploadRoute();
+    const response = await invalid.post(makeUploadRequest({
+      csv,
+      datasetType: "SALES",
+      uploadId: "00000000-0000-4000-8000-000000000012",
+      dataThroughDate,
+    }));
+    assert.equal(response.status, 400, label);
+    assert.equal(response.body.code, expectedCode, label);
+    assert.equal(invalid.state.dataset.size, 0, label);
+  }
+});
+
+test("future dataThroughDate requires explicit internal authorization and records historical provenance", async () => {
+  const latest = dateOnlyOffset(-2);
+  const future = dateOnlyOffset(2);
+  const csv = [
+    "product,productId,date,quantity",
+    `"Produk Historis",SKU-HISTORIS,${latest},8`,
+  ].join("\n");
+
+  const unauthorized = loadUploadRoute();
+  const rejected = await unauthorized.post(makeUploadRequest({
+    csv,
+    datasetType: "SALES",
+    uploadId: "00000000-0000-4000-8000-000000000013",
+    dataThroughDate: future,
+  }));
+  assert.equal(rejected.status, 403);
+  assert.equal(rejected.body.code, "HISTORICAL_IMPORT_UNAUTHORIZED");
+  assert.equal(unauthorized.state.dataset.size, 0);
+
+  const wrongSecret = loadUploadRoute();
+  const rejectedWrongSecret = await wrongSecret.post(makeUploadRequest({
+    csv,
+    datasetType: "SALES",
+    uploadId: "00000000-0000-4000-8000-000000000020",
+    dataThroughDate: future,
+    headers: { "x-internal-api-secret": "wrong-secret" },
+  }));
+  assert.equal(rejectedWrongSecret.status, 403);
+  assert.equal(rejectedWrongSecret.body.code, "HISTORICAL_IMPORT_UNAUTHORIZED");
+  assert.equal(wrongSecret.state.dataset.size, 0);
+
+  const authorized = loadUploadRoute();
+  const accepted = await authorized.post(makeUploadRequest({
+    csv,
+    datasetType: "SALES",
+    uploadId: "00000000-0000-4000-8000-000000000014",
+    dataThroughDate: future,
+    headers: { "x-internal-api-secret": "test-only-secret" },
+  }));
+  assert.equal(accepted.status, 200);
+  const stored = [...authorized.state.dataset.values()][0];
+  assert.equal(new Date(stored.dataThroughDate).toISOString().slice(0, 10), future);
+  assert.equal(stored.sourceMetadata.dataThroughDateProvenance, "historical_import");
+});
+
+test("retry uploadId rejects mismatched dataThroughDate including NULL vs non-NULL", async () => {
+  const latest = dateOnlyOffset(-2);
+  const coverage = dateOnlyOffset(-1);
+  const csv = [
+    "product,productId,date,quantity",
+    `"Produk Retry",SKU-RETRY,${latest},5`,
+  ].join("\n");
+
+  const withWatermark = loadUploadRoute();
+  const uploadId = "00000000-0000-4000-8000-000000000015";
+  const first = await withWatermark.post(makeUploadRequest({
+    csv,
+    datasetType: "SALES",
+    uploadId,
+    dataThroughDate: coverage,
+  }));
+  assert.equal(first.status, 200);
+  const same = await withWatermark.post(makeUploadRequest({
+    csv,
+    datasetType: "SALES",
+    uploadId,
+    dataThroughDate: coverage,
+  }));
+  assert.equal(same.status, 200);
+  assert.equal(same.body.existing, true);
+  const different = await withWatermark.post(makeUploadRequest({
+    csv,
+    datasetType: "SALES",
+    uploadId,
+    dataThroughDate: dateOnlyOffset(0),
+  }));
+  assert.equal(different.status, 409);
+  assert.equal(different.body.code, "UPLOAD_PLAN_WATERMARK_MISMATCH");
+  const omitted = await withWatermark.post(makeUploadRequest({
+    csv,
+    datasetType: "SALES",
+    uploadId,
+  }));
+  assert.equal(omitted.status, 409);
+  assert.equal(omitted.body.code, "UPLOAD_PLAN_WATERMARK_MISMATCH");
+
+  const withoutWatermark = loadUploadRoute();
+  const nullUploadId = "00000000-0000-4000-8000-000000000016";
+  const firstNull = await withoutWatermark.post(makeUploadRequest({
+    csv,
+    datasetType: "SALES",
+    uploadId: nullUploadId,
+  }));
+  assert.equal(firstNull.status, 200);
+  const addedLater = await withoutWatermark.post(makeUploadRequest({
+    csv,
+    datasetType: "SALES",
+    uploadId: nullUploadId,
+    dataThroughDate: coverage,
+  }));
+  assert.equal(addedLater.status, 409);
+  assert.equal(addedLater.body.code, "UPLOAD_PLAN_WATERMARK_MISMATCH");
+});
+
+test("new uploadId creates a new Dataset watermark and REVIEW upload is unaffected", async () => {
+  const latest = dateOnlyOffset(-2);
+  const coverage = dateOnlyOffset(-1);
+  const csv = [
+    "product,productId,date,quantity",
+    `"Produk Baru",SKU-NEW,${latest},5`,
+  ].join("\n");
+  const { post, state } = loadUploadRoute();
+  const first = await post(makeUploadRequest({
+    csv,
+    datasetType: "SALES",
+    uploadId: "00000000-0000-4000-8000-000000000017",
+    dataThroughDate: coverage,
+  }));
+  const second = await post(makeUploadRequest({
+    csv,
+    datasetType: "SALES",
+    uploadId: "00000000-0000-4000-8000-000000000018",
+    dataThroughDate: null,
+  }));
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.equal(state.dataset.size, 2);
+  assert.equal(first.body.dataset.dataThroughDate, coverage);
+  assert.equal(second.body.dataset.dataThroughDate, null);
+
+  const review = loadUploadRoute();
+  const reviewResponse = await review.post(makeUploadRequest({
+    csv: reviewCsv([
+      { product: "Produk Review", productId: "SKU-REV", date: latest, reviewText: "Bagus sekali", rating: 5 },
+    ]),
+    datasetType: "REVIEW",
+    uploadId: "00000000-0000-4000-8000-000000000019",
+    dataThroughDate: dateOnlyOffset(1),
+  }));
+  assert.equal(reviewResponse.status, 200);
+  const reviewDataset = [...review.state.dataset.values()][0];
+  assert.equal(reviewDataset.dataThroughDate ?? null, null);
 });
 
 test("actual upload route keyword request uses the shared URL resolver and keeps the internal secret", async () => {

@@ -48,7 +48,8 @@ def calculate_wape(y_true, y_pred) -> float | None:
     Weighted Absolute Percentage Error.
 
     Mengembalikan None jika total aktual = 0 karena
-    WAPE tidak terdefinisi pada kondisi tersebut.
+    WAPE tidak terdefinisi pada kondisi tersebut. WAPE dapat melebihi 100%
+    bila total error absolut lebih besar dari total demand aktual.
     """
     actual, predicted = _validate_arrays(y_true, y_pred)
 
@@ -62,6 +63,15 @@ def calculate_wape(y_true, y_pred) -> float | None:
     return float((numerator / denominator) * 100)
 
 
+def calculate_bias(y_true, y_pred) -> float:
+    """
+    Mean signed forecast error: mean(predicted - actual).
+    Positif berarti over-forecast, negatif berarti under-forecast.
+    """
+    actual, predicted = _validate_arrays(y_true, y_pred)
+    return float(np.mean(predicted - actual))
+
+
 def evaluate_forecast(y_true, y_pred) -> dict:
     """Menghitung seluruh metrik evaluasi."""
     actual, predicted = _validate_arrays(y_true, y_pred)
@@ -70,4 +80,5 @@ def evaluate_forecast(y_true, y_pred) -> dict:
         "mae": calculate_mae(actual, predicted),
         "rmse": calculate_rmse(actual, predicted),
         "wape": calculate_wape(actual, predicted),
+        "bias": calculate_bias(actual, predicted),
     }

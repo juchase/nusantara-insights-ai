@@ -247,6 +247,7 @@ model Dataset {
   schemaVersion  String?
   rowsAccepted   Int           @default(0)
   rowsRejected   Int           @default(0)
+  dataThroughDate DateTime?    @db.Date
   sourceMetadata Json?
   migrationKey   String?       @unique
   createdAt      DateTime      @default(now())

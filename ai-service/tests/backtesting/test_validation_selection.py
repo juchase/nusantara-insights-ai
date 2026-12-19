@@ -73,6 +73,28 @@ def test_naive_selected_when_candidate_does_not_improve():
     )
     assert not selection.iloc[0]["fallback_applied"]
 
+def test_naive_baseline_wins_tie_against_complex_candidate():
+    predictions = make_predictions()
+
+    # Make every candidate tie Naive exactly, including "arima" which sorts
+    # before "naive" lexicographically.
+    naive_prediction = predictions.loc[
+        predictions["model"] == "naive", "y_pred"
+    ].to_numpy()
+    for model in ("sma", "wma"):
+        predictions.loc[predictions["model"] == model, "y_pred"] = naive_prediction
+    extra = predictions[predictions["model"] == "naive"].copy()
+    extra["model"] = "arima"
+    predictions = pd.concat([predictions, extra], ignore_index=True)
+
+    selection, _ = select_validation_models(predictions)
+
+    row = selection.iloc[0]
+    assert row["selected_model"] == "naive"
+    assert row["selection_reason"] == "naive_baseline_fallback"
+    assert bool(row["fallback_applied"]) is True
+
+
 def test_naive_is_selected_when_it_has_best_mae():
     predictions = make_predictions()
 

@@ -2,7 +2,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import Papa from "papaparse";
 import { prisma } from "@/lib/prisma";
 import { extractAspect } from "@/lib/aspect-extractor";
@@ -31,9 +31,11 @@ import {
 import {
   isValidSalesQuantity,
   MAX_CSV_RECORDS,
+  dataThroughDateMatches,
   findDuplicateSalesRowIndexes,
   readExternalProductKey,
   readProductName,
+  validateDataThroughDate,
 } from "@/lib/sales-upload-validation.mjs";
 import {
   buildUploadFinalization,
@@ -94,8 +96,17 @@ type UploadRunRecord = {
     checksum: string | null;
     ownerUserId: string;
     sourceSystem: string | null;
+    dataThroughDate?: Date | string | null;
   };
 };
+
+function secretsMatch(supplied: string | null, expected: string | undefined): boolean {
+  if (!supplied || !expected) return false;
+  const suppliedBytes = Buffer.from(supplied, "utf8");
+  const expectedBytes = Buffer.from(expected, "utf8");
+  if (suppliedBytes.length !== expectedBytes.length) return false;
+  return timingSafeEqual(suppliedBytes, expectedBytes);
+}
 const SAFE_UPLOAD_ERROR_CODES = new Set([
   "UPLOAD_BATCH_CLAIM_LOST",
   "UPLOAD_VALIDATED_ROW_DATE_INVALID",
@@ -187,6 +198,7 @@ export async function POST(req: NextRequest) {
     const formData = await req.formData();
     const fileValue = formData.get("file");
     const uploadId = formData.get("uploadId");
+    const dataThroughDateRaw = formData.get("dataThroughDate");
 
     if (!isUploadedFile(fileValue)) {
       return NextResponse.json({ error: "No file uploaded" }, { status: 400 });
@@ -346,6 +358,59 @@ export async function POST(req: NextRequest) {
       );
     console.log("📊 TOTAL BARIS DATA CSV:", data.length);
 
+    let dataThroughDateValidation: {
+      ok: boolean;
+      date?: Date | null;
+      dateString?: string | null;
+      historical?: boolean;
+      code?: string;
+      error?: string;
+      status?: number;
+    } = { ok: true, date: null, dateString: null, historical: false };
+    if (datasetType === "SALES") {
+      if (dataThroughDateRaw !== null && typeof dataThroughDateRaw !== "string") {
+        return NextResponse.json(
+          {
+            error: "dataThroughDate harus berupa tanggal valid dengan format YYYY-MM-DD.",
+            code: "DATA_THROUGH_DATE_INVALID",
+          },
+          { status: 400 },
+        );
+      }
+      const latestTransactionTime = data.reduce((latest, record) => {
+        const row = normalize(record.row);
+        const parsedDate = parseDateOnly(row.date ?? row.review_date);
+        return parsedDate && parsedDate.getTime() > latest ? parsedDate.getTime() : latest;
+      }, Number.NEGATIVE_INFINITY);
+      const latestTransactionDate = Number.isFinite(latestTransactionTime)
+        ? new Date(latestTransactionTime)
+        : null;
+      const suppliedSecret =
+        typeof req.headers?.get === "function"
+          ? req.headers.get("x-internal-api-secret")
+          : null;
+      const historicalAuthorized = secretsMatch(suppliedSecret, INTERNAL_API_SECRET);
+      dataThroughDateValidation = validateDataThroughDate({
+        value: dataThroughDateRaw,
+        latestTransactionDate,
+        now: new Date(),
+        historicalAuthorized,
+      });
+      if (!dataThroughDateValidation.ok) {
+        return NextResponse.json(
+          {
+            error: dataThroughDateValidation.error,
+            code: dataThroughDateValidation.code,
+          },
+          {
+            status:
+              dataThroughDateValidation.status ??
+              (dataThroughDateValidation.code === "HISTORICAL_IMPORT_UNAUTHORIZED" ? 403 : 400),
+          },
+        );
+      }
+    }
+
     const user = await prisma.user.findUnique({
       where: { id: session.user.id },
     });
@@ -388,6 +453,16 @@ export async function POST(req: NextRequest) {
             checksum,
             status: "PROCESSING",
             schemaVersion: "mf02-v1",
+            ...(dataThroughDateValidation.date
+              ? {
+                  dataThroughDate: dataThroughDateValidation.date,
+                  sourceMetadata: {
+                    dataThroughDateProvenance: dataThroughDateValidation.historical
+                      ? "historical_import"
+                      : "operational_upload",
+                  },
+                }
+              : {}),
           },
         });
         const createdRun = await tx.datasetUploadRun.create({
@@ -452,6 +527,7 @@ export async function POST(req: NextRequest) {
               checksum: true,
               ownerUserId: true,
               sourceSystem: true,
+              dataThroughDate: true,
             },
           },
           batches: { orderBy: { batchNumber: "asc" } },
@@ -493,6 +569,19 @@ export async function POST(req: NextRequest) {
         );
       }
       uploadRun = existingRun;
+      if (
+        !dataThroughDateMatches(
+          uploadRun.dataset?.dataThroughDate ?? null,
+          dataThroughDateValidation.date ?? null,
+        )
+      )
+        return NextResponse.json(
+          {
+            error: "dataThroughDate berbeda dari upload awal; retry ditolak.",
+            code: "UPLOAD_PLAN_WATERMARK_MISMATCH",
+          },
+          { status: 409 },
+        );
       if (
         !uploadPlanMatches(uploadRun, {
           checksum,
@@ -565,6 +654,7 @@ export async function POST(req: NextRequest) {
               id: dataset.id,
               type: dataset.type,
               status: dataset.status,
+              dataThroughDate: dataThroughDateValidation.dateString ?? null,
             },
             success: dataset.rowsAccepted,
             skipped: dataset.rowsRejected,
@@ -1296,6 +1386,7 @@ export async function POST(req: NextRequest) {
         id: finalizedDataset.id,
         type: finalizedDataset.type,
         status: finalizedDataset.status,
+        dataThroughDate: dataThroughDateValidation.dateString ?? null,
       },
       validation: { duplicateSalesRows },
       success,

@@ -62,6 +62,59 @@ def test_daily_history_clips_negative_sales():
     assert result["y"].tolist() == [10.0, 0.0]
 
 
+def test_daily_history_drops_all_invalid_rows_without_crashing():
+    result = prepare_daily_history(pd.DataFrame({
+        "ds": ["bad-date", None],
+        "y": [1, "not-a-number"],
+    }))
+
+    assert result.empty
+    assert list(result.columns) == ["ds", "y"]
+
+
+def test_save_predictions_omits_unsupported_bounds_as_null():
+    db = RecordingDb()
+
+    save_predictions(
+        db=db,
+        product_id="product-1",
+        forecast_dates=[date(2024, 1, 4)],
+        forecast_values=[4.5],
+        model_version="forecasting_v2:D:naive",
+        frequency="D",
+    )
+
+    record = _inserted_records(db)[0]
+    assert record["pred_upper"] is None
+    assert record["pred_lower"] is None
+
+
+def test_backtesting_preprocessing_matches_production_preprocessing():
+    from app.services.backtesting.preprocessing import (
+        prepare_daily_data,
+        prepare_weekly_data,
+    )
+
+    raw_daily = pd.DataFrame({
+        "product_id": ["p1", "p1", "p1", "p1", "p1"],
+        "ds": ["2024-01-01", "2024-01-01", "2024-01-02", "2024-01-03", "2024-01-07"],
+        "y": [2, 3, None, -1, 4],
+    })
+    production_daily = prepare_daily_history(raw_daily[["ds", "y"]])
+    backtest_daily = prepare_daily_data(raw_daily)
+    pd.testing.assert_frame_equal(
+        backtest_daily[["ds", "y"]].reset_index(drop=True),
+        production_daily.reset_index(drop=True),
+    )
+
+    production_weekly = aggregate_weekly_history(production_daily)
+    backtest_weekly = prepare_weekly_data(backtest_daily)
+    pd.testing.assert_frame_equal(
+        backtest_weekly[["ds", "y"]].reset_index(drop=True),
+        production_weekly.reset_index(drop=True),
+    )
+
+
 
 def test_weekly_history_uses_iso_monday_to_sunday_buckets():
     daily = pd.DataFrame({
