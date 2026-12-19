@@ -5,6 +5,12 @@ import pandas as pd
 from app.services.backtesting.evaluation.metrics import (
     evaluate_forecast,
 )
+from app.services.forecasting_v2.adaptive_selection.selection_core import (
+    POLICY_MODE_LEGACY_PHASE36,
+    select_phase36_candidate,
+)
+
+POLICY_MODE = POLICY_MODE_LEGACY_PHASE36
 
 
 REQUIRED_COLUMNS = {
@@ -155,24 +161,18 @@ def select_validation_models(
         ["product_id", "frequency"],
         sort=True,
     ):
-        ranked = group.sort_values(
-            ["mae", "rmse", "wape", "model"],
-            na_position="last",
+        decision = select_phase36_candidate(
+            group.to_dict(orient="records"),
+            naive_model=naive_model,
         )
-
-        best = ranked.iloc[0]
-
-        naive_rows = group[
-            group["model"] == naive_model
-        ]
-
-        if naive_rows.empty:
+        selected = decision.selected_metrics
+        if selected is None:
             selections.append({
                 "product_id": product_id,
                 "frequency": frequency,
                 "selected_model": None,
-                "selection_reason": "naive_unavailable",
-                "fallback_applied": False,
+                "selection_reason": decision.selection_reason,
+                "fallback_applied": decision.fallback_applied,
                 "validation_mae": np.nan,
                 "validation_rmse": np.nan,
                 "validation_wape": np.nan,
@@ -180,26 +180,12 @@ def select_validation_models(
             })
             continue
 
-        naive_row = naive_rows.iloc[0]
-        best_model = str(best["model"]).strip().lower()
-        naive_name = str(naive_model).strip().lower()
-        if best_model != naive_name and float(best["mae"]) >= float(naive_row["mae"]):
-            # A tie or loss against Naive is not sufficient evidence to keep
-            # a more complex candidate; select the Naive baseline.
-            selected = naive_row
-            selection_reason = "naive_baseline_fallback"
-            fallback_applied = True
-        else:
-            selected = best
-            selection_reason = "best_validation_mae"
-            fallback_applied = False
-
         selections.append({
             "product_id": product_id,
             "frequency": frequency,
             "selected_model": selected["model"],
-            "selection_reason": selection_reason,
-            "fallback_applied": fallback_applied,
+            "selection_reason": decision.selection_reason,
+            "fallback_applied": decision.fallback_applied,
             "validation_mae": selected["mae"],
             "validation_rmse": selected["rmse"],
             "validation_wape": selected["wape"],

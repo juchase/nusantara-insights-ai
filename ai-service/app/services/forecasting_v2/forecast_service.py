@@ -1,14 +1,18 @@
 from __future__ import annotations
+import logging
 from datetime import date, datetime
 import numpy as np
 from sqlalchemy import text
 from app.utils.db import SessionLocal
 from app.services.forecasting_v2.adaptive_selection.selection_service import resolve_selection
+from app.services.forecasting_v2.adaptive_selection.shadow_evaluation import run_shadow_evaluation
 from app.services.forecasting_v2.confidence import calculate_forecast_confidence
 from app.services.forecasting_v2.forecast_engine import generate_forecast
 from app.services.forecasting_v2.prediction_repository import aggregate_weekly_history, build_forecast_dates, get_daily_sales_history, save_predictions
 from app.services.forecasting_v2.selection_policy import datetime_to_iso
 from app.services.forecasting_v2.prediction_lock import acquire_prediction_generation_locks
+
+logger = logging.getLogger(__name__)
 
 
 def _extract_data_through_date(row):
@@ -71,6 +75,21 @@ def run_forecast_v2(product_id: str, frequency: str) -> dict:
         confidence = calculate_forecast_confidence(result.validation_wape, result.n_predictions, result.fallback_used, result.evaluation_status)
         growth, growth_display = _calculate_growth(values, result.forecast)
         db.commit()
+        try:
+            run_shadow_evaluation(
+                product_id=product_id,
+                frequency=frequency,
+                values=values,
+                production_policy_version=resolution.evaluation_version,
+                production_selected_model=resolution.selection.model_name,
+                production_strategy=resolution.strategy,
+                production_selection_reason=resolution.selection_reason,
+                production_fallback_required=resolution.fallback_required,
+                production_evaluation_status=resolution.evaluation_status,
+            )
+        except Exception:
+            # Shadow mode is observational only and must never affect production.
+            logger.warning("forecast_shadow_evaluation_unavailable")
         forecast_values = list(result.forecast)
         return {
             "status": "success", "product_id": product_id, "freq": frequency,

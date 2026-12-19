@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 STATIC_REGISTRY_EVALUATION_VERSION = "static-registry-v1"
 ADAPTIVE_EVALUATION_VERSION = "adaptive-iso-week-v2"
+ROBUST_V2_EVALUATION_VERSION = "robust-v2"
 
 
 def is_current_selection_version(frequency: str, strategy: str, evaluation_version: str | None) -> bool:

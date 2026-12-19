@@ -1,0 +1,405 @@
+{
+  "run_id": "mf04-4-phase5-3876c8b1cbc3",
+  "timestamp": "2026-12-19T06:53:46.033729Z",
+  "phase": "mf04-4-phase5",
+  "artifact_version": "mf04_4_phase5_final_v1",
+  "freeze_manifest_path": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_4_phase5_final_v1\\freeze_manifest.json",
+  "freeze_manifest_hash": "26880ebdd3db0d13e2afc7942f1cda12221eaeb96660b6d8f365ab231be8bbc4",
+  "git": {
+    "commit_sha": "36cd655cf69f3c73bf28d8859aa400cc7b28def6",
+    "branch": "main",
+    "dirty": true,
+    "tracked_modified": [
+      "ai-service/app/services/backtesting/validation_selection.py",
+      "ai-service/app/services/forecasting_v2/adaptive_selection/validation.py",
+      "ai-service/app/services/forecasting_v2/forecast_service.py",
+      "ai-service/app/services/forecasting_v2/selection_policy.py"
+    ],
+    "staged": [],
+    "untracked": [
+      "ai-service/app/services/forecasting_v2/adaptive_selection/selection_core.py",
+      "ai-service/app/services/forecasting_v2/adaptive_selection/shadow_evaluation.py",
+      "ai-service/app/tests/test_mf04_4_phase0_legacy_production_golden.py",
+      "ai-service/backtesting_results/mf04_4_phase0_baseline_v1/provenance.json",
+      "ai-service/backtesting_results/mf04_4_phase3_validation_v1/validation_results.json",
+      "ai-service/database-usage-audit.txt",
+      "ai-service/database-usage-production.txt",
+      "ai-service/scripts/mf04_4_phase0_validation_harness.py",
+      "ai-service/scripts/mf04_4_phase3_validation_runner.py",
+      "ai-service/scripts/mf04_4_phase5_final_evaluation.py",
+      "ai-service/tests/backtesting/test_mf04_4_phase0_harness.py",
+      "ai-service/tests/backtesting/test_mf04_4_phase0_legacy_phase36_golden.py",
+      "ai-service/tests/fixtures/mf04_4_phase0_validation_histories.json",
+      "ai-service/tests/forecasting_v2/test_mf04_4_phase1_selection_core.py",
+      "ai-service/tests/forecasting_v2/test_mf04_4_phase2_robust_v2_safeguards.py",
+      "ai-service/tests/forecasting_v2/test_mf04_4_phase3_validation_runner.py",
+      "ai-service/tests/forecasting_v2/test_mf04_4_phase4_shadow_rollback.py",
+      "ai-service/tests/forecasting_v2/test_mf04_4_phase5_final_evaluation.py",
+      "docs/mf04-3-forecast-performance-analysis.md",
+      "docs/mf04-4-forecast-selection-design.md",
+      "docs/mf04-4-phase0-baseline-report.md",
+      "docs/mf04-4-phase4-shadow-rollback.md",
+      "mf02-function-definitions.txt",
+      "mf02-functions-install.sql",
+      "public_functions.csv",
+      "public_functions_acl.csv",
+      "script/provision-mf02-test-role.local.sql",
+      "script/provision-mf02-test-role.local.sql.bak"
+    ]
+  },
+  "source_hashes": {
+    "ai-service/app/services/forecasting_v2/adaptive_selection/selection_core.py": {
+      "sha256": "baf0cf4784d6918183e2c2bf527872da6f7b6d4f1f745d36e1bc7fd97a481d01",
+      "status": "present"
+    },
+    "ai-service/app/services/forecasting_v2/adaptive_selection/validation.py": {
+      "sha256": "35e0fbf2f3eee5f66f8746538863fd123766acf12bc7fe142d8d1786e9a742c6",
+      "status": "present"
+    },
+    "ai-service/app/services/forecasting_v2/adaptive_selection/evaluator.py": {
+      "sha256": "a4c03b4edec42bea32caf8758523418b21efb26e3d88211442ab09345118dd80",
+      "status": "present"
+    },
+    "ai-service/app/services/forecasting_v2/adaptive_selection/selection_service.py": {
+      "sha256": "5b4337c059e0847d05fb95fa86efa066ead31cc04ac52ee383fd09a6eef048b0",
+      "status": "present"
+    },
+    "ai-service/app/services/forecasting_v2/adaptive_selection/shadow_evaluation.py": {
+      "sha256": "dd5ca6edda36117fb8e908afe7e1cbd7611e389c6e0e732038055949f1388caa",
+      "status": "present"
+    },
+    "ai-service/app/services/forecasting_v2/selection_policy.py": {
+      "sha256": "5b701d1300deba87f3a5a2ec23b045055b7db82d48692f0815a2e500bb3a0812",
+      "status": "present"
+    },
+    "ai-service/app/services/forecasting_v2/model_registry.py": {
+      "sha256": "01749ca3da6a876564f6bd4357bc58a86100a0fa530cb5d804dac5cd27b007e0",
+      "status": "present"
+    },
+    "ai-service/app/services/forecasting_v2/model_runner.py": {
+      "sha256": "497e43bd2a964f25db9822be05fcf7d8e7025a21ea1ec837d4f1b582fe384f7a",
+      "status": "present"
+    },
+    "ai-service/app/services/forecasting_v2/forecast_engine.py": {
+      "sha256": "b34efd3eaab20deeef5e2757d3bdc037ea5b587b20756bb052e625fcb86e2ebf",
+      "status": "present"
+    },
+    "ai-service/app/services/forecasting_v2/prediction_repository.py": {
+      "sha256": "252b4f1c753fed5a4a07f391a2f698928b76f7d9be1de640a25cbbb4d32e20c6",
+      "status": "present"
+    },
+    "ai-service/app/services/forecasting_v2/model_selection/daily_validation_selection.csv": {
+      "sha256": "5527a5f233e54a835ee9c3919912557525692cccd09379f670cc9cd5bd92257f",
+      "status": "present"
+    },
+    "ai-service/app/services/forecasting_v2/model_selection/weekly_validation_selection.csv": {
+      "sha256": "640b686b7e23b48e275f06f7b26530a07fb529e4bdef7b1e87996f0c4a9b5f1b",
+      "status": "present"
+    },
+    "ai-service/app/services/backtesting/validation_selection.py": {
+      "sha256": "b98d318ed7ae848e3ce7cce7b2ce4fe8f069ee6d8beddfb1af0d7fb12a5b6dac",
+      "status": "present"
+    },
+    "ai-service/app/services/backtesting/preprocessing.py": {
+      "sha256": "3bee04a393f699dc6364eff3ab2c33979c1a1dba5ef8cfcbed511e987793496c",
+      "status": "present"
+    },
+    "ai-service/app/services/backtesting/temporal_split.py": {
+      "sha256": "35e3fc3949823c13fd6fd7593706df0294eeafa65fa2724a71421ea774d96289",
+      "status": "present"
+    },
+    "ai-service/app/services/backtesting/holdout_backtest_engine.py": {
+      "sha256": "39a08aed91b0f9d3dc95b211494a4d860e881e8e89ba4075a334fd4758445d78",
+      "status": "present"
+    },
+    "ai-service/app/services/backtesting/data_loader.py": {
+      "sha256": "3c6bfe74c400d14c22246be946865426963543013689dc336349e04e4d009a6e",
+      "status": "present"
+    },
+    "ai-service/app/services/backtesting/evaluation/metrics.py": {
+      "sha256": "fb6eb1606067df1095ba64530d5bed1afb0f21c45b9823fc665764dc4ae8bb58",
+      "status": "present"
+    },
+    "ai-service/app/services/backtesting/evaluation/intermittency.py": {
+      "sha256": "1206194fceebc9240c5ab4e964bf436adfe08897ac9a67a868d268b41f42057a",
+      "status": "present"
+    },
+    "ai-service/app/services/backtesting/models/baseline.py": {
+      "sha256": "84c7e83244bcdfede0b93548f8dc60d7dc3e653269ea50032d40478a578650cd",
+      "status": "present"
+    },
+    "ai-service/app/services/backtesting/models/exponential_smoothing.py": {
+      "sha256": "4c6364b1a8afaf0701254fa9ce784d029e649d7e9043d43bf7788516921e4371",
+      "status": "present"
+    },
+    "ai-service/app/services/backtesting/models/intermittent.py": {
+      "sha256": "baedad1cbdc8a8d55b6e7eae3871c898a5abb1ad3fb5090ca2f4ab34753b1c06",
+      "status": "present"
+    },
+    "ai-service/app/services/backtesting/models/statistical.py": {
+      "sha256": "87c5a49dd9be09c7aff12b14b7aed55c3832fc3ffe5cb4cc0465e18abaee4323",
+      "status": "present"
+    },
+    "ai-service/scripts/run_phase36_validation.py": {
+      "sha256": "7a8a94ec057e87c64eca7c917a693758baffc540bfe7e40c39db7d455ebd55ee",
+      "status": "present"
+    },
+    "ai-service/scripts/run_phase36_test.py": {
+      "sha256": "f1d2bfa08aa0122d85feb6022ef31adfb5ba7697bb3c9444ed2cfa02cfb0f2fe",
+      "status": "present"
+    },
+    "ai-service/scripts/mf04_4_phase5_final_evaluation.py": {
+      "sha256": "5dcb33bdba78148b53f492bc1597de4a1d64b50e49bc36497c3579f1bb49447c",
+      "status": "present"
+    }
+  },
+  "source_hashes_verified_before_and_after_evaluation": true,
+  "historical_artifacts_snapshot_verified_before_and_after_evaluation": true,
+  "dataset": {
+    "path": "ai-service/data/olist_dataset_final.csv",
+    "sha256_before": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+    "sha256_after": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+    "size_bytes_before": 536517,
+    "raw_dataset_copied": false,
+    "final_test_split_metadata": {
+      "daily": {
+        "total_dates": 590,
+        "train_dates": 354,
+        "validation_dates": 118,
+        "test_dates": 118,
+        "train_start": "2017-01-15",
+        "train_end": "2018-01-03",
+        "validation_start": "2018-01-04",
+        "validation_end": "2018-05-01",
+        "test_start": "2018-05-02",
+        "test_end": "2018-08-27",
+        "train_rows": 7321,
+        "validation_rows": 4570,
+        "test_rows": 3497,
+        "train_ratio": 0.6,
+        "validation_ratio": 0.2,
+        "test_ratio": 0.2
+      },
+      "weekly": {
+        "total_dates": 84,
+        "train_dates": 50,
+        "validation_dates": 17,
+        "test_dates": 17,
+        "train_start": "2017-01-16",
+        "train_end": "2017-12-25",
+        "validation_start": "2018-01-01",
+        "validation_end": "2018-04-23",
+        "test_start": "2018-04-30",
+        "test_end": "2018-08-20",
+        "train_rows": 1013,
+        "validation_rows": 654,
+        "test_rows": 496,
+        "train_ratio": 0.6,
+        "validation_ratio": 0.2,
+        "test_ratio": 0.2
+      }
+    }
+  },
+  "policy_versions": {
+    "legacy_production_adaptive": "adaptive-iso-week-v2",
+    "legacy_production_static": "static-registry-v1",
+    "robust_v2": "robust-v2",
+    "legacy_phase36": "legacy_phase36"
+  },
+  "configuration": {
+    "legacy_production": {
+      "candidate_registry": "existing production_candidates(D/W, n_points); no Prophet; daily extensions n>=35; arima n>=50",
+      "daily_static_registry_enabled": true,
+      "daily_static_registry_path": "ai-service/app/services/forecasting_v2/model_selection/daily_validation_selection.csv",
+      "weekly_static_registry_enabled": false,
+      "ranking": "WAPE if defined -> MAE -> RMSE -> model name (existing legacy_production behavior)",
+      "validation_window": "last two complete horizons of pre-test history when adaptive evaluation runs (existing production behavior)",
+      "fallback": "existing naive candidate / insufficient_data / failed fallback; unchanged"
+    },
+    "robust_v2": {
+      "configs": {
+        "D": {
+          "frequency": "D",
+          "sba_min_history_observations": null,
+          "sba_min_positive_demand_events": null,
+          "sba_allowed_demand_patterns": null,
+          "sba_min_complete_folds": null,
+          "min_fold_improvement_fraction": null,
+          "min_mean_relative_improvement": null,
+          "max_positive_bias_relative_to_scale": null,
+          "max_positive_bias_excess_vs_naive": null,
+          "evidence": null
+        },
+        "W": {
+          "frequency": "W",
+          "sba_min_history_observations": null,
+          "sba_min_positive_demand_events": null,
+          "sba_allowed_demand_patterns": null,
+          "sba_min_complete_folds": null,
+          "min_fold_improvement_fraction": null,
+          "min_mean_relative_improvement": null,
+          "max_positive_bias_relative_to_scale": null,
+          "max_positive_bias_excess_vs_naive": null,
+          "evidence": null
+        }
+      },
+      "thresholds_approved": false,
+      "threshold_evidence_approved": false,
+      "note": "No validation-only approved thresholds exist; all threshold/evidence fields remain None and selection must report insufficient_evidence.",
+      "candidate_registry": "same production candidate registry at pretest history length",
+      "selection_implementation": "canonical selection_core.select_robust_v2_candidate via existing shadow_evaluation.evaluate_shadow_candidates",
+      "validation_window": "last two complete horizons of pre-test history (existing production shadow window)",
+      "fallback": "deterministic naive fallback with explicit reasons when thresholds/evidence are insufficient"
+    }
+  },
+  "protocol": {
+    "frequency_config": {
+      "daily": {
+        "code": "D",
+        "horizon": 7,
+        "min_train_size": 28
+      },
+      "weekly": {
+        "code": "W",
+        "horizon": 4,
+        "min_train_size": 12
+      }
+    },
+    "split": {
+      "method": "shared unique chronological dates",
+      "train_ratio": 0.6,
+      "validation_ratio": 0.2,
+      "test_ratio": 0.2,
+      "preprocessing": "prepare_daily_data then prepare_weekly_data(include_partial_weeks=False)"
+    },
+    "selection_input": "train + validation only; final test is never read during model selection, eligibility, threshold choice, or fallback design",
+    "product_universe": "all product IDs present in prepared data for the frequency; common eligibility requirements recorded with explicit skip reasons",
+    "common_product_requirements": {
+      "train_observations_min": {
+        "daily": 28,
+        "weekly": 12
+      },
+      "validation_observations_min": {
+        "daily": 7,
+        "weekly": 4
+      },
+      "history_train_plus_validation_min": {
+        "daily": 35,
+        "weekly": 16
+      },
+      "test_observations_min": {
+        "daily": 7,
+        "weekly": 4
+      }
+    },
+    "final_test_evaluation": {
+      "initial_history": "train + validation",
+      "evaluation_period": "chronological test split",
+      "method": "expanding_window_rolling_origin",
+      "step_size": "horizon",
+      "min_train_size_for_rolling_origin": "Phase 36 min_train_size (daily 28, weekly 12)",
+      "models_executed": "frozen selected model and naive baseline, unique",
+      "coverage_rule": "complete expected folds and observations required for metrics; missing/failed is recorded as null, never zero",
+      "selection_changed_using_test": false
+    },
+    "metrics": [
+      "MAE",
+      "RMSE",
+      "WAPE",
+      "bias = mean(predicted - actual)",
+      "absolute_mean_bias = abs(bias)",
+      "relative_bias_to_demand_scale = bias / mean(actual)",
+      "fold-level metrics and fold stability vs naive",
+      "horizon-step bias and counts",
+      "coverage, eligibility, fallback, selection reasons"
+    ],
+    "uncertainty": {
+      "method": "deterministic product-level bootstrap (exploratory, not a significance claim)",
+      "seed": 20261219,
+      "samples": 1000
+    }
+  },
+  "dependency_versions": {
+    "python": "3.14.2 (tags/v3.14.2:df79316, Dec  5 2025, 17:18:21) [MSC v.1944 64 bit (AMD64)]",
+    "python_executable": "C:\\Users\\user\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe",
+    "packages": {
+      "numpy": "2.4.0",
+      "pandas": "2.3.3",
+      "statsmodels": "0.15.0",
+      "prophet": "1.6.0",
+      "scipy": "1.18.1",
+      "scikit-learn": null,
+      "pytest": "9.2.0"
+    }
+  },
+  "validation_evidence_reference": {
+    "phase0_baseline": "ai-service/backtesting_results/mf04_4_phase0_baseline_v1/provenance.json",
+    "phase3_validation": "ai-service/backtesting_results/mf04_4_phase3_validation_v1/validation_results.json",
+    "phase4_shadow_runbook": "docs/mf04-4-phase4-shadow-rollback.md",
+    "approved_robust_v2_thresholds": null,
+    "approved_threshold_evidence": null,
+    "reason_no_thresholds": "No validation-only threshold evidence package was approved in Phases 0-4; inventing thresholds is prohibited."
+  },
+  "frequency_product_counts": {
+    "daily": 40,
+    "weekly": 40
+  },
+  "success_failure_counts": {
+    "legacy_production": {
+      "daily": {
+        "selected_forecast_success_count": 31,
+        "selected_forecast_failed_count": 0,
+        "products_skipped": 9,
+        "insufficient_evidence_product_count": 0
+      },
+      "weekly": {
+        "selected_forecast_success_count": 25,
+        "selected_forecast_failed_count": 0,
+        "products_skipped": 15,
+        "insufficient_evidence_product_count": 0
+      }
+    },
+    "robust_v2": {
+      "daily": {
+        "selected_forecast_success_count": 31,
+        "selected_forecast_failed_count": 0,
+        "products_skipped": 9,
+        "insufficient_evidence_product_count": 31
+      },
+      "weekly": {
+        "selected_forecast_success_count": 25,
+        "selected_forecast_failed_count": 0,
+        "products_skipped": 15,
+        "insufficient_evidence_product_count": 25
+      }
+    }
+  },
+  "decision": {
+    "category": "INSUFFICIENT_EVIDENCE",
+    "status": "PASS",
+    "rollout_review_supported": false,
+    "rollout_authorized": false,
+    "reasons": [
+      "robust_v2 has no approved thresholds/evidence for daily and/or weekly; the frozen canonical selector reports insufficient_evidence and falls back to naive.",
+      "No policy change or threshold tuning is permitted after final-test freeze."
+    ],
+    "next_recommendation": "Close MF-04.4 Phase 5 as INSUFFICIENT_EVIDENCE; do not pursue rollout without a separately approved validation-only calibration package and a new independent evaluation."
+  },
+  "limitations": [
+    "The Phase 36 final test window and historical test artifacts already existed and were analyzed in MF-04.3; absolute independence from prior knowledge cannot be claimed.",
+    "Phase 5 does not tune thresholds, models, eligibility, fallback, or formulas on the final test set; frozen robust_v2 config has no approved thresholds/evidence.",
+    "The final dataset is read-only and is not copied into artifacts; only aggregate/per-product metrics and provenance hashes are recorded.",
+    "Final-test results are descriptive evidence for the frozen code/config only; no post-test policy change is allowed.",
+    "robust_v2 has no approved numeric thresholds/evidence and therefore reports insufficient_evidence with naive fallback on every eligible product.",
+    "The Phase 36 final test window was historically observed in MF-04.3; no claim of absolute blinded independence is made.",
+    "Bootstrap intervals are exploratory product-level intervals, not significance tests."
+  ],
+  "artifact_hashes": {
+    "final_evaluation_results.json": "32af270860378ec9d3cd211e1ec05885c4791619ea3c1867c605cc3494866829",
+    "final_comparison_report.md": "eeacdc32a4589c6b83984efd4c40848c275d4bea12ec2b897b8b38e65407d330"
+  },
+  "production_default": "legacy_production",
+  "shadow_default_enabled": false,
+  "final_test_access_after_freeze_only": true,
+  "artifact_overwrite_protected": true
+}

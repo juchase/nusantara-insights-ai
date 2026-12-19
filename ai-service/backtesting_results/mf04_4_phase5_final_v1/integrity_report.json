@@ -1,0 +1,110 @@
+{
+  "run_id": "mf04-4-phase5-3876c8b1cbc3",
+  "timestamp": "2026-12-19T06:54:01.311475Z",
+  "phase": "mf04-4-phase5",
+  "artifact_version": "mf04_4_phase5_final_v1",
+  "evaluation_status": "VALID",
+  "all_checks_passed": true,
+  "checks": [
+    {
+      "name": "freeze_manifest_exists",
+      "passed": true,
+      "details": {
+        "hash": "26880ebdd3db0d13e2afc7942f1cda12221eaeb96660b6d8f365ab231be8bbc4"
+      }
+    },
+    {
+      "name": "evaluation_artifacts_exist",
+      "passed": true,
+      "details": {
+        "results": true,
+        "report": true,
+        "provenance": true
+      }
+    },
+    {
+      "name": "source_hashes_match_freeze",
+      "passed": true,
+      "details": {
+        "checked_files": 26
+      }
+    },
+    {
+      "name": "historical_artifacts_unchanged",
+      "passed": true,
+      "details": {
+        "protected_roots": [
+          "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\phase36",
+          "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_4_phase0_baseline_v1",
+          "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_4_phase3_validation_v1"
+        ]
+      }
+    },
+    {
+      "name": "dataset_identity_matches_freeze",
+      "passed": true,
+      "details": {}
+    },
+    {
+      "name": "dataset_hash_matches_results_and_provenance",
+      "passed": true,
+      "details": {}
+    },
+    {
+      "name": "freeze_manifest_hash_matches_results_and_provenance",
+      "passed": true,
+      "details": {}
+    },
+    {
+      "name": "frozen_policy_and_production_default_unchanged",
+      "passed": true,
+      "details": {}
+    },
+    {
+      "name": "shadow_default_off",
+      "passed": true,
+      "details": {}
+    },
+    {
+      "name": "both_policies_daily_weekly_present",
+      "passed": true,
+      "details": {}
+    },
+    {
+      "name": "coverage_and_skip_reasons_recorded",
+      "passed": true,
+      "details": {}
+    },
+    {
+      "name": "missing_metrics_not_recorded_as_zero",
+      "passed": true,
+      "details": {}
+    },
+    {
+      "name": "artifact_hashes_match_provenance",
+      "passed": true,
+      "details": {
+        "freeze_manifest.json": "26880ebdd3db0d13e2afc7942f1cda12221eaeb96660b6d8f365ab231be8bbc4",
+        "final_evaluation_results.json": "32af270860378ec9d3cd211e1ec05885c4791619ea3c1867c605cc3494866829",
+        "final_comparison_report.md": "eeacdc32a4589c6b83984efd4c40848c275d4bea12ec2b897b8b38e65407d330",
+        "provenance.json": "ff49fe3c502550ae782b9856da50b0d75652359cae521f7999beade1c8551f66"
+      }
+    },
+    {
+      "name": "git_tracked_modified_staged_unchanged_since_freeze",
+      "passed": true,
+      "details": {}
+    }
+  ],
+  "artifact_hashes_before_integrity_report": {
+    "freeze_manifest.json": "26880ebdd3db0d13e2afc7942f1cda12221eaeb96660b6d8f365ab231be8bbc4",
+    "final_evaluation_results.json": "32af270860378ec9d3cd211e1ec05885c4791619ea3c1867c605cc3494866829",
+    "final_comparison_report.md": "eeacdc32a4589c6b83984efd4c40848c275d4bea12ec2b897b8b38e65407d330",
+    "provenance.json": "ff49fe3c502550ae782b9856da50b0d75652359cae521f7999beade1c8551f66"
+  },
+  "decision_category": "INSUFFICIENT_EVIDENCE",
+  "production_default": "legacy_production",
+  "shadow_default_enabled": false,
+  "historical_artifacts_modified": false,
+  "final_test_access_after_freeze_only": true
+}

@@ -10,7 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
 
 
 MIGRATION_PATH = (
@@ -83,15 +83,24 @@ def _apply_migration(engine, schema):
     # Run with an autocommit connection so the migration's own explicit
     # BEGIN/COMMIT block owns the PostgreSQL transaction.
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
-        connection.exec_driver_sql(f'SET search_path TO "{schema}", pg_catalog')
+        previous_search_path = connection.execute(
+            text("SELECT current_setting('search_path')")
+        ).scalar_one()
         try:
-            connection.exec_driver_sql(
-                MIGRATION_SQL,
-                execution_options={"no_parameters": True},
+            connection.exec_driver_sql(f'SET search_path TO "{schema}", pg_catalog')
+            try:
+                connection.exec_driver_sql(
+                    MIGRATION_SQL,
+                    execution_options={"no_parameters": True},
+                )
+            except Exception:
+                connection.rollback()
+                raise
+        finally:
+            connection.execute(
+                text("SELECT set_config('search_path', :search_path, false)"),
+                {"search_path": previous_search_path},
             )
-        except Exception:
-            connection.rollback()
-            raise
 
 
 def _seed_prediction(engine, schema, prediction_id, product_id, day, frequency):
@@ -353,3 +362,31 @@ def test_frequency_migration_rejects_null_frequency_and_preserves_nullable_histo
         expected_not_null=False,
         expected_null_rows=1,
     )
+
+
+def test_apply_migration_restores_initial_search_path(
+    test_engine,
+    frequency_migration_schema,
+):
+    schema = frequency_migration_schema
+    isolated_engine = create_engine(
+        test_engine.url,
+        pool_size=1,
+        max_overflow=0,
+        pool_pre_ping=True,
+        hide_parameters=True,
+    )
+    try:
+        with isolated_engine.connect() as connection:
+            initial_search_path = connection.execute(
+                text("SELECT current_setting('search_path')")
+            ).scalar_one()
+        _create_historical_prediction_shape(isolated_engine, schema)
+        _apply_migration(isolated_engine, schema)
+        with isolated_engine.connect() as connection:
+            restored_search_path = connection.execute(
+                text("SELECT current_setting('search_path')")
+            ).scalar_one()
+        assert restored_search_path == initial_search_path
+    finally:
+        isolated_engine.dispose()

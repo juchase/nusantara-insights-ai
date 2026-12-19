@@ -1,0 +1,668 @@
+{
+  "provenance": {
+    "phase": "mf04-4-phase0",
+    "baseline_version": "mf04_4_phase0_baseline_v1",
+    "git": {
+      "commit_sha": "36cd655cf69f3c73bf28d8859aa400cc7b28def6",
+      "branch": "main",
+      "dirty": true
+    },
+    "python": {
+      "version": "3.14.2 (tags/v3.14.2:df79316, Dec  5 2025, 17:18:21) [MSC v.1944 64 bit (AMD64)]",
+      "executable": "C:\\Users\\user\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe",
+      "platform": "Windows-10-10.0.19045-SP0"
+    },
+    "packages": {
+      "numpy": "2.4.0",
+      "pandas": "2.3.3",
+      "statsmodels": "0.15.0",
+      "prophet": "1.6.0",
+      "scikit-learn": null,
+      "scipy": "1.18.1",
+      "pytest": "9.2.0"
+    },
+    "source_hashes": {
+      "ai-service/scripts/run_phase36_validation.py": {
+        "sha256": "7a8a94ec057e87c64eca7c917a693758baffc540bfe7e40c39db7d455ebd55ee",
+        "status": "present"
+      },
+      "ai-service/scripts/run_phase36_test.py": {
+        "sha256": "f1d2bfa08aa0122d85feb6022ef31adfb5ba7697bb3c9444ed2cfa02cfb0f2fe",
+        "status": "present"
+      },
+      "ai-service/scripts/mf04_4_phase0_validation_harness.py": {
+        "sha256": "c682dc683be6e4a42625f1a3c56905ec4be8f7edf1bda850fe5c20d0cba27b0b",
+        "status": "present"
+      },
+      "ai-service/app/services/backtesting/validation_selection.py": {
+        "sha256": "5b9611213c8a768cb18eafbaa58c56de75ad003705d1ee15c81b77e7c1e8871d",
+        "status": "present"
+      },
+      "ai-service/app/services/backtesting/holdout_backtest_engine.py": {
+        "sha256": "39a08aed91b0f9d3dc95b211494a4d860e881e8e89ba4075a334fd4758445d78",
+        "status": "present"
+      },
+      "ai-service/app/services/backtesting/temporal_split.py": {
+        "sha256": "35e3fc3949823c13fd6fd7593706df0294eeafa65fa2724a71421ea774d96289",
+        "status": "present"
+      },
+      "ai-service/app/services/backtesting/preprocessing.py": {
+        "sha256": "3bee04a393f699dc6364eff3ab2c33979c1a1dba5ef8cfcbed511e987793496c",
+        "status": "present"
+      },
+      "ai-service/app/services/backtesting/evaluation/metrics.py": {
+        "sha256": "fb6eb1606067df1095ba64530d5bed1afb0f21c45b9823fc665764dc4ae8bb58",
+        "status": "present"
+      },
+      "ai-service/app/services/forecasting_v2/adaptive_selection/validation.py": {
+        "sha256": "f94c8b9e0eb5b43903055c38a12351f1b20c1fd280881f7eb65c7c92bae48967",
+        "status": "present"
+      },
+      "ai-service/app/services/forecasting_v2/adaptive_selection/evaluator.py": {
+        "sha256": "a4c03b4edec42bea32caf8758523418b21efb26e3d88211442ab09345118dd80",
+        "status": "present"
+      },
+      "ai-service/app/services/forecasting_v2/adaptive_selection/selection_service.py": {
+        "sha256": "5b4337c059e0847d05fb95fa86efa066ead31cc04ac52ee383fd09a6eef048b0",
+        "status": "present"
+      },
+      "ai-service/app/services/forecasting_v2/selection_policy.py": {
+        "sha256": "226a16604b2b4a5c72af824be833afec764863cb2d2f85f996a0f772fc2cdf62",
+        "status": "present"
+      },
+      "ai-service/app/services/forecasting_v2/model_registry.py": {
+        "sha256": "01749ca3da6a876564f6bd4357bc58a86100a0fa530cb5d804dac5cd27b007e0",
+        "status": "present"
+      },
+      "ai-service/app/services/forecasting_v2/forecast_engine.py": {
+        "sha256": "b34efd3eaab20deeef5e2757d3bdc037ea5b587b20756bb052e625fcb86e2ebf",
+        "status": "present"
+      },
+      "ai-service/app/services/forecasting_v2/model_runner.py": {
+        "sha256": "497e43bd2a964f25db9822be05fcf7d8e7025a21ea1ec837d4f1b582fe384f7a",
+        "status": "present"
+      },
+      "ai-service/tests/backtesting/test_mf04_4_phase0_legacy_phase36_golden.py": {
+        "sha256": "fca2473889ee9b87ee58839f44ff3be7bede30ca081ed88e5d4c28bb481694e4",
+        "status": "present"
+      },
+      "ai-service/app/tests/test_mf04_4_phase0_legacy_production_golden.py": {
+        "sha256": "12d748c4505d812ee26deabcf10c83a80a1c44d639ae14084ad262942165d6b7",
+        "status": "present"
+      },
+      "ai-service/tests/backtesting/test_mf04_4_phase0_harness.py": {
+        "sha256": "87c7cc6264a6c6dde23198ac234b671d7473cb2fcbf6e680b82bc0fafc259357",
+        "status": "present"
+      },
+      "ai-service/tests/fixtures/mf04_4_phase0_validation_histories.json": {
+        "sha256": "6dae43aee5557b21ed4a8959dfaa21ffe7ee02c6e4eb7debd9e595061c975690",
+        "status": "present"
+      }
+    },
+    "missing_source_files": [],
+    "source_hash_note": "SHA-256 values track the actual repository source contents used by this baseline, including untracked Phase 0 files. They supplement and do not replace the recorded Git commit SHA.",
+    "inputs": {
+      "dataset_used": false,
+      "dataset_sha256": null,
+      "fixture_path": "C:\\skripsi\\worktrees\\main\\ai-service\\tests\\fixtures\\mf04_4_phase0_validation_histories.json",
+      "fixture_sha256": "6dae43aee5557b21ed4a8959dfaa21ffe7ee02c6e4eb7debd9e595061c975690",
+      "fixture_version": "mf04-4-phase0-v1",
+      "random_seed": null,
+      "determinism_note": "Deterministic synthetic train/validation fixture; no RNG and no final test split or Olist dataset are read."
+    },
+    "command": [
+      "C:\\Users\\user\\AppData\\Local\\Python\\pythoncore-3.14-64\\python.exe",
+      "scripts/mf04_4_phase0_validation_harness.py",
+      "--force",
+      "--test-results-json",
+      "C:\\Users\\user\\AppData\\Local\\Temp\\opencode\\mf04_4_phase0_1_test_results.json"
+    ],
+    "candidate_configuration": {
+      "legacy_phase36": {
+        "daily": {
+          "candidate_models": [
+            "naive",
+            "sma",
+            "wma",
+            "ses",
+            "holt",
+            "holt_winters_7",
+            "prophet",
+            "sarima_7",
+            "croston",
+            "sba",
+            "tsb"
+          ],
+          "horizon": 7,
+          "min_train_size": 28
+        },
+        "weekly": {
+          "candidate_models": [
+            "naive",
+            "sma",
+            "wma",
+            "ses",
+            "holt",
+            "prophet",
+            "arima",
+            "croston",
+            "sba",
+            "tsb"
+          ],
+          "horizon": 4,
+          "min_train_size": 12
+        }
+      },
+      "legacy_production": {
+        "daily:fixture-daily-a:n=42": {
+          "candidate_models": [
+            "naive",
+            "sma",
+            "wma",
+            "ses",
+            "holt",
+            "croston",
+            "sba",
+            "tsb",
+            "holt_winters_7",
+            "sarima_7"
+          ],
+          "horizon": 7,
+          "min_history_points_required": 35
+        },
+        "weekly:fixture-weekly-a:n=20": {
+          "candidate_models": [
+            "naive",
+            "sma",
+            "wma",
+            "ses",
+            "holt",
+            "croston",
+            "sba",
+            "tsb"
+          ],
+          "horizon": 4,
+          "min_history_points_required": 16
+        }
+      }
+    },
+    "frequency_horizon": {
+      "daily": {
+        "horizon": 7,
+        "production_min_points": 35
+      },
+      "weekly": {
+        "horizon": 4,
+        "production_min_points": 16
+      }
+    },
+    "output_artifact_paths": [
+      "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_4_phase0_baseline_v1\\provenance.json"
+    ],
+    "test_results": {
+      "status": "passed",
+      "commands": [
+        {
+          "command": "python -m pytest -q tests/backtesting/test_mf04_4_phase0_legacy_phase36_golden.py",
+          "result": "10 passed in 7.72s",
+          "exit_code": 0
+        },
+        {
+          "command": "python -m pytest -q app/tests/test_mf04_4_phase0_legacy_production_golden.py",
+          "result": "17 passed in 2.55s",
+          "exit_code": 0
+        },
+        {
+          "command": "python -m pytest -q tests/backtesting/test_mf04_4_phase0_harness.py",
+          "result": "13 passed, 3 warnings in 20.26s",
+          "exit_code": 0
+        },
+        {
+          "command": "python -m pytest -q tests/backtesting/test_mf04_4_phase0_legacy_phase36_golden.py app/tests/test_mf04_4_phase0_legacy_production_golden.py tests/backtesting/test_mf04_4_phase0_harness.py",
+          "result": "40 passed, 3 warnings in 22.09s",
+          "exit_code": 0
+        },
+        {
+          "command": "python -m pytest -q tests/backtesting/test_validation_selection.py tests/backtesting/test_holdout_backtest_engine.py tests/backtesting/test_metrics_regression.py tests/backtesting/test_model_formula_regression.py app/tests/test_forecasting_robustness.py app/tests/test_selection_service.py app/tests/test_adaptive_validation.py tests/forecasting_v2/test_model_runner.py tests/forecasting_v2/test_policy.py tests/forecasting_v2/test_forecast_service.py tests/forecasting_v2/test_selection_service_registry.py",
+          "result": "93 passed, 26 subtests passed, 3 warnings in 9.96s",
+          "exit_code": 0
+        },
+        {
+          "command": "python -m pytest -q app/tests/test_data_coverage_watermark.py app/tests/test_saved_forecast_context.py app/tests/test_weekly_periods.py app/tests/test_prediction_writer_compatibility.py",
+          "result": "45 passed, 2 subtests passed in 3.74s",
+          "exit_code": 0
+        }
+      ],
+      "warnings_note": "Warnings are non-fatal: existing pandas date-parsing UserWarning and statsmodels ConvergenceWarning in existing tests; actual-fit harness integration emits statsmodels ConvergenceWarning and non-fatal Prophet plotly import notice."
+    },
+    "final_test_access": false,
+    "database_access": false,
+    "historical_phase36_artifacts_modified": false
+  },
+  "comparators": {
+    "legacy_phase36_offline_protocol": {
+      "daily": {
+        "candidate_models": [
+          "naive",
+          "sma",
+          "wma",
+          "ses",
+          "holt",
+          "holt_winters_7",
+          "prophet",
+          "sarima_7",
+          "croston",
+          "sba",
+          "tsb"
+        ],
+        "horizon": 7,
+        "min_train_size": 28,
+        "products": {
+          "fixture-daily-a": {
+            "expected_folds": 2,
+            "expected_observations": 14,
+            "eligible_models": [
+              "naive",
+              "sma",
+              "wma",
+              "ses",
+              "holt",
+              "holt_winters_7",
+              "prophet",
+              "sarima_7",
+              "croston",
+              "sba",
+              "tsb"
+            ],
+            "selection": {
+              "selected_model": "sarima_7",
+              "selection_reason": "best_validation_mae",
+              "fallback_applied": false,
+              "validation_mae": 0.8653858331056286,
+              "validation_rmse": 1.220108489350631,
+              "validation_wape": 67.30778701932665,
+              "n_predictions": 14
+            },
+            "fold_status_counts": {
+              "croston:success": 2,
+              "holt:success": 2,
+              "holt_winters_7:success": 2,
+              "naive:success": 2,
+              "prophet:success": 2,
+              "sarima_7:success": 2,
+              "sba:success": 2,
+              "ses:success": 2,
+              "sma:success": 2,
+              "tsb:success": 2,
+              "wma:success": 2
+            }
+          }
+        }
+      },
+      "weekly": {
+        "candidate_models": [
+          "naive",
+          "sma",
+          "wma",
+          "ses",
+          "holt",
+          "prophet",
+          "arima",
+          "croston",
+          "sba",
+          "tsb"
+        ],
+        "horizon": 4,
+        "min_train_size": 12,
+        "products": {
+          "fixture-weekly-a": {
+            "expected_folds": 2,
+            "expected_observations": 8,
+            "eligible_models": [
+              "naive",
+              "sma",
+              "wma",
+              "ses",
+              "holt",
+              "prophet",
+              "arima",
+              "croston",
+              "sba",
+              "tsb"
+            ],
+            "selection": {
+              "selected_model": "prophet",
+              "selection_reason": "best_validation_mae",
+              "fallback_applied": false,
+              "validation_mae": 1.1016594778169275,
+              "validation_rmse": 1.331249878934139,
+              "validation_wape": 67.79442940411862,
+              "n_predictions": 8
+            },
+            "fold_status_counts": {
+              "arima:success": 2,
+              "croston:success": 2,
+              "holt:success": 2,
+              "naive:success": 2,
+              "prophet:success": 2,
+              "sba:success": 2,
+              "ses:success": 2,
+              "sma:success": 2,
+              "tsb:success": 2,
+              "wma:success": 2
+            }
+          }
+        }
+      }
+    },
+    "legacy_production_adaptive_behavior": {
+      "daily": {
+        "fixture-daily-a": {
+          "data_points": 42,
+          "candidate_models": [
+            "naive",
+            "sma",
+            "wma",
+            "ses",
+            "holt",
+            "croston",
+            "sba",
+            "tsb",
+            "holt_winters_7",
+            "sarima_7"
+          ],
+          "selected_model": "sarima_7",
+          "selection_reason": "lowest_walk_forward_wape_then_mae_rmse",
+          "evaluation_status": "success",
+          "validation_mae": 0.8653858331056286,
+          "validation_rmse": 1.220108489350631,
+          "validation_wape": 67.30778701932665,
+          "n_predictions": 14,
+          "folds": 2,
+          "candidate_results": [
+            {
+              "model_name": "sarima_7",
+              "mae": 0.8653858331056286,
+              "rmse": 1.220108489350631,
+              "wape": 67.30778701932665,
+              "n_predictions": 14,
+              "folds": 2
+            },
+            {
+              "model_name": "sba",
+              "mae": 0.8883755267305088,
+              "rmse": 1.0324068330616623,
+              "wape": 69.0958743012618,
+              "n_predictions": 14,
+              "folds": 2
+            },
+            {
+              "model_name": "croston",
+              "mae": 0.8975381484381295,
+              "rmse": 1.0302364212487563,
+              "wape": 69.80852265629896,
+              "n_predictions": 14,
+              "folds": 2
+            },
+            {
+              "model_name": "ses",
+              "mae": 0.8979591831266255,
+              "rmse": 1.0301575072754254,
+              "wape": 69.84126979873754,
+              "n_predictions": 14,
+              "folds": 2
+            },
+            {
+              "model_name": "sma",
+              "mae": 0.8979591836734694,
+              "rmse": 1.0301575072754257,
+              "wape": 69.84126984126983,
+              "n_predictions": 14,
+              "folds": 2
+            },
+            {
+              "model_name": "tsb",
+              "mae": 0.9032611221653412,
+              "rmse": 1.0308919436037571,
+              "wape": 70.25364283508209,
+              "n_predictions": 14,
+              "folds": 2
+            },
+            {
+              "model_name": "holt",
+              "mae": 0.9090501526618314,
+              "rmse": 1.0331240945711098,
+              "wape": 70.7039007625869,
+              "n_predictions": 14,
+              "folds": 2
+            },
+            {
+              "model_name": "wma",
+              "mae": 0.9311224489795917,
+              "rmse": 1.0561409344729462,
+              "wape": 72.42063492063492,
+              "n_predictions": 14,
+              "folds": 2
+            },
+            {
+              "model_name": "naive",
+              "mae": 1.0,
+              "rmse": 1.2535663410560174,
+              "wape": 77.77777777777779,
+              "n_predictions": 14,
+              "folds": 2
+            },
+            {
+              "model_name": "holt_winters_7",
+              "mae": 1.285881302418878,
+              "rmse": 1.530637929939063,
+              "wape": 100.01299018813496,
+              "n_predictions": 14,
+              "folds": 2
+            }
+          ]
+        }
+      },
+      "weekly": {
+        "fixture-weekly-a": {
+          "data_points": 20,
+          "candidate_models": [
+            "naive",
+            "sma",
+            "wma",
+            "ses",
+            "holt",
+            "croston",
+            "sba",
+            "tsb"
+          ],
+          "selected_model": "holt",
+          "selection_reason": "lowest_walk_forward_wape_then_mae_rmse",
+          "evaluation_status": "success",
+          "validation_mae": 1.1219410445394002,
+          "validation_rmse": 1.3256872346516348,
+          "validation_wape": 69.04252581780923,
+          "n_predictions": 8,
+          "folds": 2,
+          "candidate_results": [
+            {
+              "model_name": "holt",
+              "mae": 1.1219410445394002,
+              "rmse": 1.3256872346516348,
+              "wape": 69.04252581780923,
+              "n_predictions": 8,
+              "folds": 2
+            },
+            {
+              "model_name": "sma",
+              "mae": 1.125,
+              "rmse": 1.339166661375191,
+              "wape": 69.23076923076923,
+              "n_predictions": 8,
+              "folds": 2
+            },
+            {
+              "model_name": "wma",
+              "mae": 1.125,
+              "rmse": 1.3436832565294363,
+              "wape": 69.23076923076923,
+              "n_predictions": 8,
+              "folds": 2
+            },
+            {
+              "model_name": "ses",
+              "mae": 1.125,
+              "rmse": 1.3607213116627828,
+              "wape": 69.23076923076923,
+              "n_predictions": 8,
+              "folds": 2
+            },
+            {
+              "model_name": "sba",
+              "mae": 1.2750541963146336,
+              "rmse": 1.5002756630549132,
+              "wape": 78.46487361936207,
+              "n_predictions": 8,
+              "folds": 2
+            },
+            {
+              "model_name": "tsb",
+              "mae": 1.3320546938880375,
+              "rmse": 1.5556611693762175,
+              "wape": 81.97259654695615,
+              "n_predictions": 8,
+              "folds": 2
+            },
+            {
+              "model_name": "croston",
+              "mae": 1.3355833645417197,
+              "rmse": 1.5599352719829032,
+              "wape": 82.18974551025967,
+              "n_predictions": 8,
+              "folds": 2
+            },
+            {
+              "model_name": "naive",
+              "mae": 1.375,
+              "rmse": 1.7677669529663689,
+              "wape": 84.61538461538461,
+              "n_predictions": 8,
+              "folds": 2
+            }
+          ]
+        }
+      }
+    },
+    "production_parity_fixtures": {
+      "candidate_registry": {
+        "D:34": [
+          "naive",
+          "sma",
+          "wma",
+          "ses",
+          "holt",
+          "croston",
+          "sba",
+          "tsb"
+        ],
+        "D:35": [
+          "naive",
+          "sma",
+          "wma",
+          "ses",
+          "holt",
+          "croston",
+          "sba",
+          "tsb",
+          "holt_winters_7",
+          "sarima_7"
+        ],
+        "D:49": [
+          "naive",
+          "sma",
+          "wma",
+          "ses",
+          "holt",
+          "croston",
+          "sba",
+          "tsb",
+          "holt_winters_7",
+          "sarima_7"
+        ],
+        "D:50": [
+          "naive",
+          "sma",
+          "wma",
+          "ses",
+          "holt",
+          "croston",
+          "sba",
+          "tsb",
+          "holt_winters_7",
+          "sarima_7",
+          "arima"
+        ],
+        "W:34": [
+          "naive",
+          "sma",
+          "wma",
+          "ses",
+          "holt",
+          "croston",
+          "sba",
+          "tsb"
+        ],
+        "W:35": [
+          "naive",
+          "sma",
+          "wma",
+          "ses",
+          "holt",
+          "croston",
+          "sba",
+          "tsb"
+        ],
+        "W:49": [
+          "naive",
+          "sma",
+          "wma",
+          "ses",
+          "holt",
+          "croston",
+          "sba",
+          "tsb"
+        ],
+        "W:50": [
+          "naive",
+          "sma",
+          "wma",
+          "ses",
+          "holt",
+          "croston",
+          "sba",
+          "tsb",
+          "arima"
+        ]
+      },
+      "horizons": {
+        "D": 7,
+        "W": 4
+      },
+      "evaluation_versions": {
+        "adaptive": "adaptive-iso-week-v2",
+        "static_registry": "static-registry-v1"
+      },
+      "weekly_static_registry_enabled": false,
+      "daily_static_registry_sample": {
+        "product_id": "06edb72f1e0c64b14c5b79353f7abea3",
+        "frequency": "daily",
+        "model_name": "sma",
+        "selection_reason": "best_validation_mae",
+        "validation_mae": 0.6811224489795918,
+        "validation_rmse": 0.8481672919312798,
+        "validation_wape": 123.0414746543779,
+        "n_predictions": 112
+      }
+    }
+  }
+}
