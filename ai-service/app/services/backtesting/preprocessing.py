@@ -2,9 +2,15 @@
 
 import pandas as pd
 
+from app.services.forecasting_v2.prediction_repository import (
+    aggregate_weekly_history,
+    prepare_daily_history,
+)
+
 
 def prepare_daily_data(
-    df: pd.DataFrame
+    df: pd.DataFrame,
+    data_through_date=None,
 ) -> pd.DataFrame:
 
     if df.empty:
@@ -16,50 +22,23 @@ def prepare_daily_data(
 
     for product_id, group in df.groupby("product_id"):
 
-        group = group.copy()
-
-        group["ds"] = pd.to_datetime(
-            group["ds"]
-        ).dt.normalize()
-
-        group["y"] = pd.to_numeric(
-            group["y"],
-            errors="coerce"
+        coverage = (
+            data_through_date.get(product_id)
+            if isinstance(data_through_date, dict)
+            else data_through_date
+        )
+        daily = prepare_daily_history(
+            group[["ds", "y"]],
+            data_through_date=coverage,
         )
 
-        group = group.dropna(
-            subset=["ds", "y"]
-        )
-
-        if group.empty:
+        if daily.empty:
             continue
-
-        if (group["y"] < 0).any():
-            raise ValueError(
-                f"Quantity negatif ditemukan: {product_id}"
-            )
-
-        daily = (
-            group.groupby("ds")["y"]
-            .sum()
-            .sort_index()
-        )
-
-        calendar = pd.date_range(
-            start=daily.index.min(),
-            end=daily.index.max(),
-            freq="D"
-        )
-
-        daily = daily.reindex(
-            calendar,
-            fill_value=0
-        )
 
         product_daily = pd.DataFrame({
             "product_id": product_id,
-            "ds": daily.index,
-            "y": daily.values
+            "ds": daily["ds"],
+            "y": daily["y"],
         })
 
         result.append(product_daily)
@@ -76,7 +55,8 @@ def prepare_daily_data(
 
 
 def prepare_weekly_data(
-    daily_df: pd.DataFrame
+    daily_df: pd.DataFrame,
+    include_partial_weeks: bool = False,
 ) -> pd.DataFrame:
 
     if daily_df.empty:
@@ -88,25 +68,26 @@ def prepare_weekly_data(
 
     for product_id, group in daily_df.groupby("product_id"):
 
-        group = group.copy()
-
-        group = group.set_index("ds").sort_index()
-
-        weekly = (
-            group["y"]
-            .resample("W-SUN")
-            .sum()
+        weekly = aggregate_weekly_history(
+            group[["ds", "y"]],
+            include_partial_weeks=include_partial_weeks,
         )
-        # Model selection and forecast dates use ISO week-start labels (Monday).
-        weekly.index = weekly.index - pd.Timedelta(days=6)
+
+        if weekly.empty:
+            continue
 
         product_weekly = pd.DataFrame({
             "product_id": product_id,
-            "ds": weekly.index,
-            "y": weekly.values
+            "ds": weekly["ds"],
+            "y": weekly["y"],
         })
 
         result.append(product_weekly)
+
+    if not result:
+        return pd.DataFrame(
+            columns=["product_id", "ds", "y"]
+        )
 
     return pd.concat(
         result,

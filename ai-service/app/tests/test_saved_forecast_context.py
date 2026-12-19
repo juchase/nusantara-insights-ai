@@ -68,6 +68,24 @@ def test_saved_context_uses_persisted_predictions_without_running_forecast(monke
     assert result["forecast"][0]["model_version"] == "forecasting_v2:D:sma"
 
 
+def test_saved_context_daily_growth_uses_zero_filled_calendar():
+    db = FakeDB(
+        predictions=[
+            {"predictionDate": date(2026, 12, 1), "predictedSales": 10, "modelVersion": "forecasting_v2:D:sma"},
+        ],
+        selection=None,
+        history=[
+            (date(2026, 11, 29), 10),
+            (date(2026, 12, 1), 10),
+        ],
+    )
+
+    result = service.load_saved_forecast_context(db, "product-1", "D")
+
+    # Missing 2026-11-30 is a zero-demand day: baseline (10 + 0 + 10) / 3.
+    assert result["growth"] == 50.0
+
+
 def test_saved_context_marks_confidence_unavailable_for_runtime_fallback(monkeypatch):
     db = FakeDB(
         predictions=[

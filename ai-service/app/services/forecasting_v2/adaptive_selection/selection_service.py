@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -57,19 +59,46 @@ def _load_saved_selection(db, product_id: str, frequency: str):
         SELECT "selectedModel", "selectionReason", "validationMae",
                "validationRmse", "validationWape", "nPredictions",
                "evaluationStatus", "evaluationVersion", "dataPoints",
-               "evaluatedAt", "updatedAt", strategy
+               "dataVersion", "evaluatedAt", "updatedAt", strategy
         FROM "ForecastModelSelection"
         WHERE "productId" = :product_id AND frequency = :frequency
         LIMIT 1
     '''), {"product_id": product_id, "frequency": frequency}).mappings().first()
 
 
-def _should_reevaluate(saved, current_points: int) -> bool:
+def _date_iso(value) -> str:
+    if hasattr(value, "date") and callable(value.date):
+        return value.date().isoformat()
+    return str(value)
+
+
+def _data_fingerprint(history, dates=None) -> str:
+    values = [float(value) for value in history]
+    payload = {"values": values}
+    if dates is not None:
+        payload["dates"] = [_date_iso(value) for value in dates]
+    serialized = json.dumps(payload, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _should_reevaluate(
+    saved,
+    current_points: int,
+    current_fingerprint: str | None = None,
+) -> bool:
     if saved is None:
         return True
     if saved.get("strategy") != "adaptive_selection":
         return True
     if saved.get("evaluationVersion") != ADAPTIVE_EVALUATION_VERSION:
+        return True
+
+    saved_fingerprint = saved.get("dataVersion")
+    if (
+        saved_fingerprint is not None
+        and current_fingerprint is not None
+        and saved_fingerprint != current_fingerprint
+    ):
         return True
 
     previous_points = int(saved["dataPoints"] or 0)
@@ -97,6 +126,7 @@ def _persist_selection(
     evaluation_status: str,
     evaluation_version: str,
     data_points: int,
+    data_version: str | None,
     evaluated_at: datetime,
 ) -> None:
     db.execute(text('''
@@ -108,7 +138,7 @@ def _persist_selection(
         ) VALUES (
             gen_random_uuid()::text, :product_id, :frequency, :selected_model, :selection_reason,
             :strategy, :validation_mae, :validation_rmse, :validation_wape,
-            :n_predictions, :evaluation_status, :evaluation_version, :data_points, NULL,
+            :n_predictions, :evaluation_status, :evaluation_version, :data_points, :data_version,
             :evaluated_at, NOW(), NOW()
         )
         ON CONFLICT ("productId", frequency) DO UPDATE SET
@@ -122,6 +152,7 @@ def _persist_selection(
             "evaluationStatus" = EXCLUDED."evaluationStatus",
             "evaluationVersion" = EXCLUDED."evaluationVersion",
             "dataPoints" = EXCLUDED."dataPoints",
+            "dataVersion" = EXCLUDED."dataVersion",
             "evaluatedAt" = EXCLUDED."evaluatedAt",
             "updatedAt" = NOW()
     '''), {
@@ -137,11 +168,18 @@ def _persist_selection(
         "evaluation_status": evaluation_status,
         "evaluation_version": evaluation_version,
         "data_points": data_points,
+        "data_version": data_version,
         "evaluated_at": evaluated_at.replace(tzinfo=None),
     })
 
 
-def _save_adaptive_selection(db, product_id: str, frequency: str, result: AdaptiveSelectionResult) -> None:
+def _save_adaptive_selection(
+    db,
+    product_id: str,
+    frequency: str,
+    result: AdaptiveSelectionResult,
+    data_version: str | None = None,
+) -> None:
     _persist_selection(
         db,
         product_id,
@@ -156,11 +194,19 @@ def _save_adaptive_selection(db, product_id: str, frequency: str, result: Adapti
         evaluation_status=result.evaluation_status,
         evaluation_version=ADAPTIVE_EVALUATION_VERSION,
         data_points=result.data_points,
+        data_version=data_version,
         evaluated_at=result.evaluated_at,
     )
 
 
-def _save_static_selection(db, product_id: str, frequency: str, history, selection: ModelSelection) -> None:
+def _save_static_selection(
+    db,
+    product_id: str,
+    frequency: str,
+    history,
+    selection: ModelSelection,
+    data_version: str | None = None,
+) -> None:
     # The schema has no registry provenance timestamp. evaluatedAt records when
     # this decision was applied; the original CSV evaluation time is unknown.
     _persist_selection(
@@ -177,6 +223,7 @@ def _save_static_selection(db, product_id: str, frequency: str, history, selecti
         evaluation_status="success",
         evaluation_version=STATIC_REGISTRY_EVALUATION_VERSION,
         data_points=len(history),
+        data_version=data_version,
         evaluated_at=datetime.now(timezone.utc),
     )
 
@@ -211,22 +258,23 @@ def _as_resolution(saved, product_id: str, frequency: str) -> SelectionResolutio
     )
 
 
-def resolve_selection(db, product_id: str, frequency: str, history) -> SelectionResolution:
+def resolve_selection(db, product_id: str, frequency: str, history, dates=None) -> SelectionResolution:
     if frequency not in {"D", "W"}:
         raise ValueError("Frequency harus D atau W.")
 
+    fingerprint = _data_fingerprint(history, dates=dates)
     static = _get_static_selection(product_id, frequency)
     if static is not None:
-        _save_static_selection(db, product_id, frequency, history, static)
+        _save_static_selection(db, product_id, frequency, history, static, fingerprint)
         db.flush()
         return _as_resolution(_load_saved_selection(db, product_id, frequency), product_id, frequency)
 
     saved = _load_saved_selection(db, product_id, frequency)
-    if saved is not None and not _should_reevaluate(saved, len(history)):
+    if saved is not None and not _should_reevaluate(saved, len(history), fingerprint):
         return _as_resolution(saved, product_id, frequency)
 
     result = run_adaptive_evaluation(history, frequency)
-    _save_adaptive_selection(db, product_id, frequency, result)
+    _save_adaptive_selection(db, product_id, frequency, result, fingerprint)
     db.flush()
     refreshed = _load_saved_selection(db, product_id, frequency)
     return _as_resolution(refreshed, product_id, frequency)

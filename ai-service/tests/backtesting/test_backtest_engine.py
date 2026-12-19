@@ -1,4 +1,5 @@
 
+import numpy as np
 import pandas as pd
 
 from app.services.backtesting.backtest_engine import (
@@ -71,6 +72,27 @@ def main():
     assert predictions.groupby("model").size().nunique() == 1
 
     print("\nAll rolling-origin tests passed.")
+
+
+def test_rolling_origin_emits_each_prediction_once():
+    df = pd.DataFrame({
+        "ds": pd.date_range("2024-01-01", periods=12, freq="D"),
+        "y": np.arange(1, 13, dtype=float),
+    })
+    predictions, metrics = run_rolling_origin_backtest(
+        df=df,
+        models={
+            "naive": lambda train, horizon: naive_forecast(train, horizon),
+            "sma": lambda train, horizon: sma_forecast(train, horizon, window=3),
+        },
+        horizon=3,
+        min_train_size=6,
+    )
+    assert metrics["status"].eq("success").all()
+    # train_end 6,9 => 2 folds x 3 horizon x 2 models = 12 rows
+    assert len(predictions) == 12
+    assert predictions.groupby(["model", "fold", "ds"]).size().max() == 1
+    assert metrics.groupby(["model", "fold"]).size().max() == 1
 
 
 if __name__ == "__main__":

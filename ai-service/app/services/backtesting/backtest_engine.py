@@ -158,17 +158,9 @@ def run_rolling_origin_backtest(
                     "mae": np.nan,
                     "rmse": np.nan,
                     "wape": np.nan,
+                    "bias": np.nan,
                 })
                 continue
-
-            for i in range(horizon):
-                prediction_rows.append({
-                    "fold": fold,
-                    "model": model_name,
-                    "ds": test_dates[i],
-                    "y_true": float(actual[i]),
-                    "y_pred": float(predicted[i]),
-                })
 
         train_end += step_size
 

@@ -15,10 +15,12 @@ import {
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { formatReviewUploadNotification } from "@/lib/review-upload-persistence.mjs";
+import { parseDataThroughDate } from "@/lib/sales-upload-validation.mjs";
 
 export default function UploadPage() {
   const [file, setFile] = useState<File | null>(null);
   const [datasetType, setDatasetType] = useState<"REVIEW" | "SALES">("REVIEW");
+  const [dataThroughDate, setDataThroughDate] = useState("");
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
@@ -72,7 +74,21 @@ const userId = session?.user?.id;
       return;
     }
 
-    const attemptKey = `${userId}:${datasetType}:${file.name}:${file.size}:${file.lastModified}`;
+    if (datasetType === "SALES" && dataThroughDate.trim()) {
+      const parsedCoverageDate = parseDataThroughDate(dataThroughDate);
+      if (!parsedCoverageDate) {
+        setErrorMessage("Tanggal \"Data tersedia sampai tanggal\" tidak valid. Gunakan format YYYY-MM-DD.");
+        return;
+      }
+      const now = new Date();
+      const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+      if (parsedCoverageDate.getTime() > todayUtc) {
+        setErrorMessage("Tanggal \"Data tersedia sampai tanggal\" tidak boleh melebihi tanggal hari ini.");
+        return;
+      }
+    }
+
+    const attemptKey = `${userId}:${datasetType}:${file.name}:${file.size}:${file.lastModified}${datasetType === "SALES" ? `:${dataThroughDate}` : ""}`;
     const storageKey = `mf02-upload-attempt:${attemptKey}`;
 
     setLoading(true);
@@ -128,6 +144,7 @@ const userId = session?.user?.id;
           else setSuccessMessage(summary);
           setCompletedAttemptKey(attemptKey);
           setFile(null);
+          setDataThroughDate("");
           return;
         }
         throw new Error("Status Dataset tidak dikenali; upload tidak dikirim ulang.");
@@ -140,6 +157,9 @@ const userId = session?.user?.id;
       formData.append("file", file);
       formData.append("datasetType", datasetType);
       formData.append("uploadId", uploadId);
+      if (datasetType === "SALES" && dataThroughDate.trim()) {
+        formData.append("dataThroughDate", dataThroughDate.trim());
+      }
 
       const res = await fetch("/api/upload-dataset", {
         method: "POST",
@@ -174,6 +194,7 @@ const userId = session?.user?.id;
         setErrorMessage(`${result.message || "Upload gagal diproses"}. Dataset ID: ${result.dataset.id}.`);
         setCompletedAttemptKey(attemptKey);
         setFile(null);
+        setDataThroughDate("");
         return;
       }
       const reviewPersistence = result?.reviewPersistence;
@@ -214,6 +235,7 @@ const userId = session?.user?.id;
       setCompletedAttemptKey(attemptKey);
 
       setFile(null);
+      setDataThroughDate("");
 
       // ── KIRIM EVENT KE TOPBAR ──────────────────────────────────────────────
       window.dispatchEvent(new Event("notifications-updated"));
@@ -238,6 +260,7 @@ const userId = session?.user?.id;
     setCompletedAttemptKey("");
     setErrorMessage("");
     setSuccessMessage("");
+    setDataThroughDate("");
     setUploadStatusMessage(file
       ? "ID percobaan direset. Klik tombol upload untuk membuat Dataset baru secara sengaja."
       : "Pilih file lagi untuk membuat Dataset baru secara sengaja.");
@@ -271,7 +294,11 @@ const userId = session?.user?.id;
           Jenis dataset
           <select
             value={datasetType}
-            onChange={(event) => setDatasetType(event.target.value as "REVIEW" | "SALES")}
+            onChange={(event) => {
+              const nextType = event.target.value as "REVIEW" | "SALES";
+              setDatasetType(nextType);
+              if (nextType === "REVIEW") setDataThroughDate("");
+            }}
             className="mt-2 block h-10 w-full rounded-xl border border-border bg-card px-3 text-sm text-foreground"
           >
             <option value="REVIEW">Ulasan pelanggan</option>
@@ -279,6 +306,23 @@ const userId = session?.user?.id;
           </select>
           <span className="mt-1 block font-normal">Unggah satu jenis data per dataset. Hubungan review dan sales dibuat terpisah melalui pemetaan tervalidasi.</span>
         </label>
+
+        {datasetType === "SALES" && (
+          <label className="mb-4 block text-left text-xs font-semibold text-muted">
+            Data tersedia sampai tanggal
+            <input
+              type="date"
+              aria-label="Data tersedia sampai tanggal"
+              value={dataThroughDate}
+              max={new Date().toISOString().slice(0, 10)}
+              onChange={(event) => setDataThroughDate(event.target.value)}
+              className="mt-2 block h-10 w-full rounded-xl border border-border bg-card px-3 text-sm text-foreground"
+            />
+            <span className="mt-1 block font-normal leading-relaxed">
+              Isi tanggal terakhir yang datanya sudah lengkap, termasuk hari tanpa transaksi. Jika tidak yakin, kosongkan agar sistem menggunakan tanggal transaksi terakhir.
+            </span>
+          </label>
+        )}
 
         {/* Area Kotak Dropzone Interaktif */}
         <div

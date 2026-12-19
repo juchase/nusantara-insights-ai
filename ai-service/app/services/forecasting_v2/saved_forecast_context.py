@@ -14,11 +14,14 @@ def load_saved_forecast_context(db, product_id: str, frequency: str) -> dict:
 
     predictions = db.execute(
         text("""
-            SELECT "predictionDate", "predictedSales", "modelVersion"
-            FROM "Prediction"
-            WHERE "productId" = :product_id
-              AND "freq" = CAST(:frequency AS "ForecastFrequency")
-            ORDER BY "predictionDate" ASC
+            SELECT pr."predictionDate", pr."predictedSales", pr."modelVersion",
+                   ds."dataThroughDate" AS "dataThroughDate"
+            FROM "Prediction" pr
+            JOIN "Product" prod ON prod.id = pr."productId"
+            LEFT JOIN "Dataset" ds ON ds.id = prod."datasetId"
+            WHERE pr."productId" = :product_id
+              AND pr."freq" = CAST(:frequency AS "ForecastFrequency")
+            ORDER BY pr."predictionDate" ASC
         """),
         {"product_id": product_id, "frequency": frequency},
     ).mappings().all()
@@ -101,24 +104,18 @@ def load_saved_forecast_context(db, product_id: str, frequency: str) -> dict:
     forecast_values = [float(row["predictedSales"]) for row in predictions]
     forecast_average = sum(forecast_values) / len(forecast_values)
 
+    raw_watermark = predictions[0].get("dataThroughDate") if hasattr(predictions[0], "get") else None
+    daily_history = get_daily_sales_history(
+        db,
+        product_id,
+        data_through_date=raw_watermark,
+    )
     if frequency == "D":
-        history_rows = db.execute(
-            text("""
-                SELECT DATE("date") AS period, SUM(quantity) AS total
-                FROM "Sales"
-                WHERE "productId" = :product_id
-                GROUP BY DATE("date")
-                ORDER BY period DESC
-                LIMIT 7
-            """),
-            {"product_id": product_id},
-        ).fetchall()
+        history_values = daily_history["y"].tail(7).astype(float).tolist()
     else:
-        weekly_history = aggregate_weekly_history(get_daily_sales_history(db, product_id))
+        weekly_history = aggregate_weekly_history(daily_history)
         history_values = weekly_history["y"].tail(4).astype(float).tolist()
 
-    if frequency == "D":
-        history_values = [float(row[1] or 0) for row in history_rows]
     baseline = sum(history_values) / len(history_values) if history_values else 0.0
     if baseline <= 0 and forecast_average <= 0:
         growth = 0.0

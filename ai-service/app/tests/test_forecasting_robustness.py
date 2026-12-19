@@ -58,9 +58,20 @@ class ForecastingRobustnessTests(unittest.TestCase):
             [("2024-12-29", 2), ("2024-12-30", 3), ("2025-01-05", 4), ("2025-01-20", 5)],
             columns=["ds", "y"],
         )
-        result = aggregate_weekly_history(prepare_daily_history(daily))
+        prepared = prepare_daily_history(daily)
+        result = aggregate_weekly_history(prepared)
         actual = list(zip(result["ds"].dt.strftime("%Y-%m-%d"), result["y"].astype(int)))
         self.assertEqual(actual, [
+            ("2024-12-30", 7),
+            ("2025-01-06", 0),
+            ("2025-01-13", 0),
+        ])
+        included = aggregate_weekly_history(prepared, include_partial_weeks=True)
+        included_actual = list(zip(
+            included["ds"].dt.strftime("%Y-%m-%d"),
+            included["y"].astype(int),
+        ))
+        self.assertEqual(included_actual, [
             ("2024-12-23", 2),
             ("2024-12-30", 7),
             ("2025-01-06", 0),

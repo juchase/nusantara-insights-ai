@@ -23,6 +23,7 @@ export async function GET(
         rowsAccepted: true,
         rowsRejected: true,
         checksum: true,
+        dataThroughDate: true,
         createdAt: true,
         updatedAt: true,
         uploadRun: {
@@ -67,6 +68,9 @@ export async function GET(
       status: dataset.status,
       rowsAccepted: dataset.rowsAccepted,
       rowsRejected: dataset.rowsRejected,
+      dataThroughDate: dataset.dataThroughDate
+        ? dataset.dataThroughDate.toISOString().slice(0, 10)
+        : null,
       createdAt: dataset.createdAt,
       updatedAt: dataset.updatedAt,
     };

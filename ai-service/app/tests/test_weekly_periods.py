@@ -40,16 +40,43 @@ class FakeInsightDb:
 
 
 class WeeklyPeriodTests(unittest.TestCase):
-    def test_partial_first_and_last_iso_weeks_use_available_sales_only(self):
+    def test_partial_first_and_last_iso_weeks_are_explicitly_handled(self):
         daily = pd.DataFrame(
             [("2024-01-07", 3), ("2024-01-08", 5), ("2024-01-10", 2)],
             columns=["ds", "y"],
         )
 
-        result = aggregate_weekly_history(daily)
+        default_result = aggregate_weekly_history(daily)
+        self.assertTrue(default_result.empty)
+        self.assertEqual(list(default_result.columns), ["ds", "y"])
 
-        actual = list(zip(result["ds"].dt.strftime("%Y-%m-%d"), result["y"].astype(int)))
+        included = aggregate_weekly_history(daily, include_partial_weeks=True)
+        actual = list(zip(included["ds"].dt.strftime("%Y-%m-%d"), included["y"].astype(int)))
         self.assertEqual(actual, [("2024-01-01", 3), ("2024-01-08", 7)])
+
+        complete = aggregate_weekly_history(
+            pd.DataFrame([
+                ("2024-01-01", 1), ("2024-01-02", 2), ("2024-01-03", 3),
+                ("2024-01-04", 4), ("2024-01-05", 5), ("2024-01-06", 6),
+                ("2024-01-07", 7), ("2024-01-08", 8),
+            ], columns=["ds", "y"])
+        )
+        complete_actual = list(zip(complete["ds"].dt.strftime("%Y-%m-%d"), complete["y"].astype(int)))
+        self.assertEqual(complete_actual, [("2024-01-01", 28)])
+
+    def test_daily_history_normalizes_timezone_and_rejects_all_invalid_rows(self):
+        tz_aware = prepare_daily_history(pd.DataFrame({
+            "ds": ["2024-01-01T00:00:00+07:00", "2024-01-01T20:00:00Z"],
+            "y": [2, 3],
+        }))
+        self.assertEqual(
+            list(zip(tz_aware["ds"].dt.strftime("%Y-%m-%d"), tz_aware["y"]))
+            ,
+            [("2023-12-31", 2.0), ("2024-01-01", 3.0)],
+        )
+        invalid = prepare_daily_history(pd.DataFrame({"ds": ["invalid"], "y": [1]}))
+        self.assertTrue(invalid.empty)
+        self.assertEqual(list(invalid.columns), ["ds", "y"])
 
     def test_empty_weekly_history_returns_empty_contract(self):
         result = aggregate_weekly_history(pd.DataFrame(columns=["ds", "y"]))
@@ -62,12 +89,22 @@ class WeeklyPeriodTests(unittest.TestCase):
         fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
         daily = pd.DataFrame([(item["date"], item["quantity"]) for item in fixture["sales"]], columns=["ds", "y"])
 
-        result = aggregate_weekly_history(daily)
+        result = aggregate_weekly_history(daily, include_partial_weeks=True)
         actual = [
             {"date": date, "quantity": int(quantity)}
             for date, quantity in zip(result["ds"].dt.strftime("%Y-%m-%d"), result["y"])
         ]
         self.assertEqual(actual, fixture["weekly"])
+
+        complete_result = aggregate_weekly_history(daily)
+        complete_actual = [
+            {"date": date, "quantity": int(quantity)}
+            for date, quantity in zip(
+                complete_result["ds"].dt.strftime("%Y-%m-%d"),
+                complete_result["y"],
+            )
+        ]
+        self.assertEqual(complete_actual, fixture["weekly"][1:])
 
     def test_backtesting_preprocessor_uses_the_same_monday_start_periods(self):
         fixture_path = Path(__file__).resolve().parents[3] / "script" / "tests" / "fixtures" / "iso-week-sales.json"
@@ -77,17 +114,30 @@ class WeeklyPeriodTests(unittest.TestCase):
             columns=["product_id", "ds", "y"],
         )
 
-        result = prepare_weekly_data(prepare_daily_data(daily))
+        result = prepare_weekly_data(
+            prepare_daily_data(daily),
+            include_partial_weeks=True,
+        )
         actual = [
             {"date": date, "quantity": int(quantity)}
             for date, quantity in zip(result["ds"].dt.strftime("%Y-%m-%d"), result["y"])
         ]
         self.assertEqual(actual, fixture["weekly"])
 
+        complete = prepare_weekly_data(prepare_daily_data(daily))
+        complete_actual = [
+            {"date": date, "quantity": int(quantity)}
+            for date, quantity in zip(
+                complete["ds"].dt.strftime("%Y-%m-%d"),
+                complete["y"],
+            )
+        ]
+        self.assertEqual(complete_actual, fixture["weekly"][1:])
+
     def test_missing_daily_dates_are_zero_and_empty_iso_week_is_retained(self):
         daily = prepare_daily_history(
             pd.DataFrame(
-                [("2025-01-06", 3), ("2025-01-08", 2), ("2025-01-20", 4)],
+                [("2025-01-06", 3), ("2025-01-08", 2), ("2025-01-20", 4), ("2025-01-26", 1)],
                 columns=["ds", "y"],
             )
         )
@@ -95,7 +145,7 @@ class WeeklyPeriodTests(unittest.TestCase):
 
         weekly = aggregate_weekly_history(daily)
         actual = list(zip(weekly["ds"].dt.strftime("%Y-%m-%d"), weekly["y"].astype(int)))
-        self.assertEqual(actual, [("2025-01-06", 5), ("2025-01-13", 0), ("2025-01-20", 4)])
+        self.assertEqual(actual, [("2025-01-06", 5), ("2025-01-13", 0), ("2025-01-20", 5)])
 
     def test_weekly_forecast_horizon_is_four_monday_start_periods(self):
         dates = build_forecast_dates(pd.Timestamp("2025-01-20"), "W", 4)

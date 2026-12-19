@@ -20,6 +20,12 @@ class ForecastConfidenceTests(unittest.TestCase):
         self.assertIsNone(result.score)
         self.assertEqual(result.reason, "wape_undefined")
 
+    def test_wape_above_100_is_clamped_to_zero_reliability_not_hidden(self):
+        result = calculate_forecast_confidence(123.0, 112, False, "success")
+        self.assertEqual(result.score, 0.0)
+        self.assertEqual(result.status, "available")
+        self.assertEqual(result.label, "Reliabilitas rendah")
+
     def test_wape_undefined_when_actual_total_is_zero(self):
         mae, rmse, wape = calculate_metrics([0, 0], [1, 2])
         self.assertEqual(mae, 1.5)

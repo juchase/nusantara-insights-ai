@@ -24,7 +24,7 @@ export async function GET(
 
   const product = await prisma.product.findFirst({
     where: { id: productId, userId: session.user.id, dataset: { type: "SALES" } },
-    select: { id: true },
+    select: { id: true, dataset: { select: { dataThroughDate: true } } },
   });
   if (!product) return NextResponse.json({ error: "Produk tidak ditemukan" }, { status: 404 });
 
@@ -55,6 +55,10 @@ export async function GET(
   const lastActualDate = sales.length
     ? sales[sales.length - 1].date.toISOString().slice(0, 10)
     : null;
+  const lastTransactionDate = lastActualDate;
+  const dataThroughDate = product.dataset?.dataThroughDate
+    ? product.dataset.dataThroughDate.toISOString().slice(0, 10)
+    : null;
   const forecastGeneratedAt = predictions.length
     ? predictions.reduce((latest, item) => item.createdAt > latest ? item.createdAt : latest, predictions[0].createdAt).toISOString()
     : null;
@@ -63,6 +67,8 @@ export async function GET(
     sales,
     predictions,
     lastActualDate,
+    lastTransactionDate,
+    dataThroughDate,
     forecastGeneratedAt,
     ...reliability,
   });

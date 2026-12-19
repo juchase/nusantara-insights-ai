@@ -58,6 +58,7 @@ class FakeSelectionDb:
                 "evaluationStatus": params["evaluation_status"],
                 "evaluationVersion": params["evaluation_version"],
                 "dataPoints": params["data_points"],
+                "dataVersion": params.get("data_version"),
                 "evaluatedAt": recorded_at,
                 "updatedAt": recorded_at,
                 "strategy": params["strategy"],
@@ -166,6 +167,45 @@ class SelectionServiceTests(unittest.TestCase):
         self.assertEqual(first.selection.model_name, second.selection.model_name)
         self.assertEqual(first.decision_recorded_at, second.decision_recorded_at)
         self.assertEqual(db.flush_count, 0)
+
+    def test_changed_history_values_with_same_length_trigger_reevaluation(self):
+        now = datetime.now(timezone.utc)
+        fingerprint = service._data_fingerprint([1] * 20)
+        db = FakeSelectionDb(row={
+            "selectedModel": "ses", "selectionReason": "saved", "validationMae": 1.0,
+            "validationRmse": 2.0, "validationWape": 15.0, "nPredictions": 8,
+            "evaluationStatus": "success", "evaluationVersion": ADAPTIVE_EVALUATION_VERSION,
+            "dataPoints": 20, "dataVersion": fingerprint,
+            "evaluatedAt": now, "updatedAt": now, "strategy": "adaptive_selection",
+        })
+        with patch.object(service, "_get_static_selection", return_value=None), patch.object(
+            service, "run_adaptive_evaluation", return_value=adaptive_result(selected="tsb")
+        ) as evaluate:
+            resolution = service.resolve_selection(db, "product-1", "W", [2] * 20)
+
+        evaluate.assert_called_once()
+        self.assertEqual(resolution.selection.model_name, "tsb")
+        self.assertEqual(
+            db.row["dataVersion"],
+            service._data_fingerprint([2] * 20),
+        )
+
+    def test_unchanged_history_fingerprint_skips_reevaluation(self):
+        now = datetime.now(timezone.utc)
+        fingerprint = service._data_fingerprint([1] * 20)
+        db = FakeSelectionDb(row={
+            "selectedModel": "ses", "selectionReason": "saved", "validationMae": 1.0,
+            "validationRmse": 2.0, "validationWape": 15.0, "nPredictions": 8,
+            "evaluationStatus": "success", "evaluationVersion": ADAPTIVE_EVALUATION_VERSION,
+            "dataPoints": 20, "dataVersion": fingerprint,
+            "evaluatedAt": now, "updatedAt": now, "strategy": "adaptive_selection",
+        })
+        with patch.object(service, "_get_static_selection", return_value=None), patch.object(
+            service, "run_adaptive_evaluation", side_effect=AssertionError("unexpected reevaluation")
+        ):
+            resolution = service.resolve_selection(db, "product-1", "W", [1] * 20)
+
+        self.assertEqual(resolution.selection.model_name, "ses")
 
     def test_insufficient_history_persists_naive_with_non_success_status(self):
         db = FakeSelectionDb()

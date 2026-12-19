@@ -166,6 +166,7 @@ export default function DashboardPage() {
 
   const [, setChartData] = useState<SentimentTimelinePoint[]>([]);
   const [forecastData, setForecastData] = useState<ForecastPoint[]>([]);
+  const [forecastDataThroughDate, setForecastDataThroughDate] = useState<string | null>(null);
   const [growth, setGrowth] = useState<number>(0);
   const [, setTopKeywords] = useState<[string, number][]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -516,6 +517,7 @@ export default function DashboardPage() {
 
     if (!selectedProduct) {
       setForecastData([]);
+      setForecastDataThroughDate(null);
       setConfidence(null);
       setConfidenceContext(null);
       setValidation(null);
@@ -546,6 +548,7 @@ export default function DashboardPage() {
         const forecast = await response.json() as {
           sales?: unknown[];
           predictions?: unknown[];
+          dataThroughDate?: string | null;
           confidence?: ForecastConfidence | null;
           validation?: ForecastValidation | null;
           model_used?: string | null;
@@ -559,6 +562,7 @@ export default function DashboardPage() {
             Array.isArray(forecast.predictions) ? forecast.predictions : [],
           ) as ForecastPoint[],
         );
+        setForecastDataThroughDate(forecast.dataThroughDate ?? null);
 
         const forecastConfidence = forecast.confidence;
         setConfidence(
@@ -604,6 +608,7 @@ export default function DashboardPage() {
             error,
           );
           setForecastData([]);
+          setForecastDataThroughDate(null);
           setConfidence(null);
           setConfidenceContext(null);
           setValidation(null);
@@ -824,6 +829,11 @@ export default function DashboardPage() {
           </div>
         </div>
 
+        {selectedProduct && !forecastLoading && (
+          <p className="text-xs text-muted">
+            Transaksi terakhir: {lastActualDate ?? "Belum tersedia"} · Data tersedia sampai: {forecastDataThroughDate ?? "Belum ditentukan"}
+          </p>
+        )}
         <ForecastChart
           data={forecastData}
           growth={growth}
