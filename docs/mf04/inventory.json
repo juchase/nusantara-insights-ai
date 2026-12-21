@@ -1,0 +1,98 @@
+[
+  {
+    "file": "README-MF04-7-2-4-EMPTY-ARRAY-FIX.md",
+    "phase": "MF04.7.2.4",
+    "classification": "Applied-fix note",
+    "handling": "Keep as historical patch record; merge its root cause and regression detail into canonical runtime documentation."
+  },
+  {
+    "file": "README-MF04-7-2-6-PATCH.md",
+    "phase": "MF04.7.2.6",
+    "classification": "Runtime startup/readiness patch note",
+    "handling": "Keep as historical patch record; startup logging, readiness, rollback and process ownership belong in canonical runtime documentation."
+  },
+  {
+    "file": "README-MF04-7-2-7-finalization-diagnostics.md",
+    "phase": "MF04.7.2.7",
+    "classification": "Follow-up patch note",
+    "handling": "Keep as historical patch record; it supersedes the unsafe success-path log rewrite behavior described in 7.2.6."
+  },
+  {
+    "file": "README-MF04-7-2-DIAGNOSTICS-PATCH.md",
+    "phase": "MF04.7.2.4",
+    "classification": "Preparation diagnostics patch note",
+    "handling": "Keep as historical patch record; combine with the empty-array fix in the canonical preparation section."
+  },
+  {
+    "file": "README-MF04-7-2-PATCH.md",
+    "phase": "MF04.7.2",
+    "classification": "Runtime safety patch note",
+    "handling": "Keep as historical patch record; contains fail-closed cleanup, exact DB guard and controlled shutdown rules."
+  },
+  {
+    "file": "README-MF04-7-3-1-PATCH.md",
+    "phase": "MF04.7.3.1–7.3.2",
+    "classification": "Service connectivity test note",
+    "handling": "Keep as historical patch record; records opt-in loopback and internal-auth integration coverage."
+  },
+  {
+    "file": "README-MF04-7-3-3-PATCH.md",
+    "phase": "MF04.7.3.3",
+    "classification": "Dataset integration test note",
+    "handling": "Keep as historical patch record; records upload lifecycle, stage creation and fixture cleanup boundaries."
+  },
+  {
+    "file": "README-MF04-7-3-4-PATCH.md",
+    "phase": "MF04.7.3.4",
+    "classification": "Forecast integration test note",
+    "handling": "Keep as historical patch record; manual D/W forecast path; explicitly does not prove queued worker execution."
+  },
+  {
+    "file": "README-MF04-7-3-5-DIAGNOSTIC.md",
+    "phase": "MF04.7.3.5",
+    "classification": "Diagnostic-only patch note",
+    "handling": "Historical diagnostic patch; not the final fix. Retain only as provenance or archive separately, do not treat as current implementation instructions."
+  },
+  {
+    "file": "README-MF04-7-3-5-PATCH.md",
+    "phase": "MF04.7.3.5",
+    "classification": "Insight integration test note",
+    "handling": "Primary test-scope note for the final Insight integration test; read together with provisioning note."
+  },
+  {
+    "file": "README-MF04-7-3-5-PROVISIONING.md",
+    "phase": "MF04.7.3.5",
+    "classification": "Disposable DB provisioning note",
+    "handling": "Keep as operational evidence/instructions; helper functions are restricted to the exact disposable DB target."
+  },
+  {
+    "file": "README-MF04-7-3-6-DAILY-SALES-CONTEXT.md",
+    "phase": "MF04.7.3.6",
+    "classification": "Daily/weekly context availability fix",
+    "handling": "Keep as implementation history; preserve validated mapping provenance constraint."
+  },
+  {
+    "file": "README-MF04-7-3-6-DASHBOARD-PATCH.md",
+    "phase": "MF04.7.3.6",
+    "classification": "Dashboard context race patch",
+    "handling": "Keep as implementation history; includes stated 42-test expectation, not proof of current full regression."
+  },
+  {
+    "file": "README-MF04-7-3-6-GENERATE-BUTTON-LABEL.md",
+    "phase": "MF04.7.3.6",
+    "classification": "Earlier button-label patch",
+    "handling": "Superseded by GENERATION-BUTTON-FIX; retain only as historical note, not as current apply instruction."
+  },
+  {
+    "file": "README-MF04-7-3-6-GENERATION-BUTTON-FIX.md",
+    "phase": "MF04.7.3.6",
+    "classification": "Follow-up button-label fix",
+    "handling": "Use as the current consolidated explanation of persisted-vs-synthetic context detection and both UI entry points."
+  },
+  {
+    "file": "README-MF04-7-3-6-INSIGHT-RESPONSE-CONTRACT.md",
+    "phase": "MF04.7.3.6",
+    "classification": "Insight response contract fix",
+    "handling": "Keep as implementation history; response must expose persisted row id, frequency and mapping context."
+  }
+]
