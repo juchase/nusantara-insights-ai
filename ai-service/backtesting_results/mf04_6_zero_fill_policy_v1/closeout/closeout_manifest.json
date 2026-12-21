@@ -1,0 +1,387 @@
+{
+  "experiment_id": "MF04.6_zero_fill_policy_closeout",
+  "created_at_utc": "2026-12-19T20:20:03.250262Z",
+  "benchmark_directory": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\benchmark",
+  "closeout_directory": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\closeout",
+  "checks": {
+    "aggregate_weighting_status": "PASS",
+    "product_metric_recomputation_status": "PASS",
+    "paired_equivalence_status": "PASS",
+    "weekly_insufficient_semantics_status": "PASS",
+    "metric_edge_case_status": "PASS",
+    "temporal_leakage_status": "PASS",
+    "reproducibility_status": "NOT_VERIFIABLE"
+  },
+  "details": {
+    "aggregate_weighting": {
+      "status": "PASS",
+      "metric_mismatches": 0,
+      "metric_mismatch_examples": [],
+      "origin_count_or_success_mismatches": 0,
+      "weighting_summary": {
+        "mae_rmse_bias_rates": "pooled across all prediction rows (horizon steps/products/origins weighted by observations)",
+        "wape": "100 * sum(abs(error)) / sum(actual) over pooled rows; undefined if total actual == 0",
+        "zero_rates": "fraction over pooled individual predictions/actual values",
+        "all_zero_horizon_rates": "unweighted mean over successful origin horizons; each horizon has fixed length per frequency",
+        "macro_diagnostic": "separate unweighted product-level macro mean/median in macro_product_metrics.csv, not replacing primary pooled metrics"
+      }
+    },
+    "product_metric_recomputation": {
+      "product_metric_recomputation_mismatches": 0,
+      "product_metric_recomputation_examples": [],
+      "status": "PASS"
+    },
+    "policy_differences": {
+      "paired_recompute_discrepancies": 0,
+      "paired_recompute_examples": [],
+      "paired_vs_pooled_comparison": {
+        "mae": {
+          "matches_pooled": 80,
+          "matches_mean_origin": 80,
+          "total": 80
+        },
+        "rmse": {
+          "matches_pooled": 27,
+          "matches_mean_origin": 80,
+          "total": 80
+        },
+        "wape": {
+          "matches_pooled": 29,
+          "matches_mean_origin": 80,
+          "total": 80
+        },
+        "bias": {
+          "matches_pooled": 80,
+          "matches_mean_origin": 80,
+          "total": 80
+        }
+      },
+      "status": "PASS"
+    },
+    "weekly_insufficient": {
+      "counts": {
+        "total_weekly_insufficient_data_rows": 4,
+        "policy_a": 1,
+        "policy_b": 3,
+        "by_policy": {
+          "EXCLUDE_TRAILING_ZERO_PERIODS": 3,
+          "ZERO_FILL_THROUGH_CUTOFF": 1
+        }
+      },
+      "review_claim_discrepancy": "Prompt/review stated four weekly Policy B insufficient_data fallbacks; artifacts contain 4 total rows: 3 Policy B and 1 Policy A.",
+      "semantics_status": "PASS"
+    },
+    "paired_equivalence": {
+      "status": "PASS",
+      "details": {
+        "daily": {
+          "policy_a_prediction_rows": 2961,
+          "policy_b_prediction_rows": 2961,
+          "keysets_equal": true,
+          "actual_equal": true,
+          "actual_hash_a": "8d39f991ad3df40c19a3dde8c8feedd17bb8231020bef190830bdd4e701f4b32",
+          "actual_hash_b": "8d39f991ad3df40c19a3dde8c8feedd17bb8231020bef190830bdd4e701f4b32",
+          "metadata_equal": true,
+          "fold_target_actual_violations": 0
+        },
+        "weekly": {
+          "policy_a_prediction_rows": 376,
+          "policy_b_prediction_rows": 376,
+          "keysets_equal": true,
+          "actual_equal": true,
+          "actual_hash_a": "80e6fc2722168065fad074b2418b39c954d09497eaed6fe5ef57d718f7345e3d",
+          "actual_hash_b": "80e6fc2722168065fad074b2418b39c954d09497eaed6fe5ef57d718f7345e3d",
+          "metadata_equal": true,
+          "fold_target_actual_violations": 0
+        },
+        "origin": {
+          "policy_a_origins": 517,
+          "policy_b_origins": 517,
+          "keysets_equal": true,
+          "target_metadata_and_actual_total_equal": true
+        },
+        "paired_comparison_count_mismatches": 0
+      }
+    },
+    "metric_edge_cases": {
+      "status": "PASS",
+      "zero_total_actual_origins": 168,
+      "origin_wape_null_count": 168,
+      "modelled_wape_undefined_origins": {
+        "('daily', 'EXCLUDE_TRAILING_ZERO_PERIODS')": 80,
+        "('daily', 'ZERO_FILL_THROUGH_CUTOFF')": 80,
+        "('weekly', 'EXCLUDE_TRAILING_ZERO_PERIODS')": 4,
+        "('weekly', 'ZERO_FILL_THROUGH_CUTOFF')": 4
+      },
+      "mae_first_identical_to_primary": true
+    },
+    "temporal_leakage": {
+      "status": "PASS",
+      "rebuilt_histories_checked": 1034,
+      "prediction_rows_checked": 6674,
+      "final_test_predictions": 0,
+      "selection_training_only_contract": true
+    },
+    "reproducibility": {
+      "overall_status": "NOT_VERIFIABLE",
+      "checks": [
+        {
+          "check_id": "source_csv_sha256_matches_expected",
+          "status": "PASS",
+          "expected": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+          "observed": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+          "details": ""
+        },
+        {
+          "check_id": "source_csv_sha256_matches_audit_manifest",
+          "status": "PASS",
+          "expected": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+          "observed": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+          "details": ""
+        },
+        {
+          "check_id": "audit_manifest_sha256_matches_benchmark_manifest",
+          "status": "PASS",
+          "expected": "114ac4526748e097b53f9cfa0759cfc819e26d3af2135ca76329a190e7077ebf",
+          "observed": "114ac4526748e097b53f9cfa0759cfc819e26d3af2135ca76329a190e7077ebf",
+          "details": ""
+        },
+        {
+          "check_id": "audit_manifest_csv_status_pass",
+          "status": "PASS",
+          "expected": "PASS",
+          "observed": "PASS",
+          "details": ""
+        },
+        {
+          "check_id": "audit_manifest_db_status_recorded_not_assumed",
+          "status": "PASS",
+          "expected": "NOT_RUN/PASS/FAIL",
+          "observed": "NOT_RUN",
+          "details": "DB verification was NOT_RUN in source audit; no DB access in closeout"
+        },
+        {
+          "check_id": "code_hash_module_sha256",
+          "status": "PASS",
+          "expected": "6971a5a2c6a00f90a527608d3a2402b062d028d43a7c839ea83836b5d9a2457d",
+          "observed": "6971a5a2c6a00f90a527608d3a2402b062d028d43a7c839ea83836b5d9a2457d",
+          "details": "C:\\skripsi\\worktrees\\main\\ai-service\\experiments\\mf04_6_zero_fill\\core.py"
+        },
+        {
+          "check_id": "code_hash_runner_sha256",
+          "status": "PASS",
+          "expected": "a9be99a987f7e12be6ce33fbfb5203f2f3d856b36c6f591f7a3693c8bfcc1bd9",
+          "observed": "a9be99a987f7e12be6ce33fbfb5203f2f3d856b36c6f591f7a3693c8bfcc1bd9",
+          "details": "C:\\skripsi\\worktrees\\main\\ai-service\\scripts\\mf04_6_zero_fill_policy_runner.py"
+        },
+        {
+          "check_id": "code_hash_audit_script_sha256",
+          "status": "PASS",
+          "expected": "3b0c26ed5c67a7bea49fd6a1bfe7244c172d91fec370339fab869d9fa629391f",
+          "observed": "3b0c26ed5c67a7bea49fd6a1bfe7244c172d91fec370339fab869d9fa629391f",
+          "details": "C:\\skripsi\\worktrees\\main\\ai-service\\scripts\\run_mf04_6_zero_fill_policy_audit.py"
+        },
+        {
+          "check_id": "python_version_matches_recorded",
+          "status": "PASS",
+          "expected": "3.14.2",
+          "observed": "3.14.2",
+          "details": "runtime version comparison only"
+        },
+        {
+          "check_id": "pandas_version_matches_recorded",
+          "status": "PASS",
+          "expected": "2.3.3",
+          "observed": "2.3.3",
+          "details": ""
+        },
+        {
+          "check_id": "numpy_version_matches_recorded",
+          "status": "PASS",
+          "expected": "2.4.0",
+          "observed": "2.4.0",
+          "details": ""
+        },
+        {
+          "check_id": "regenerated_daily_audit_counts_match",
+          "status": "PASS",
+          "expected": {
+            "rows": 15388,
+            "products": 40,
+            "quantity": 7455.0
+          },
+          "observed": {
+            "rows": 15388,
+            "products": 40,
+            "quantity": 7455.0
+          },
+          "details": ""
+        },
+        {
+          "check_id": "regenerated_weekly_primary_audit_counts_match",
+          "status": "PASS",
+          "expected": {
+            "rows": 2163,
+            "products": 40,
+            "quantity": 7319.0
+          },
+          "observed": {
+            "rows": 2163,
+            "products": 40,
+            "quantity": 7319.0
+          },
+          "details": ""
+        },
+        {
+          "check_id": "candidate_products_regenerated_from_source_match",
+          "status": "PASS",
+          "expected": "exact DataFrame equality",
+          "observed": true,
+          "details": ""
+        },
+        {
+          "check_id": "folds_regenerated_from_source_match",
+          "status": "PASS",
+          "expected": "exact DataFrame equality",
+          "observed": true,
+          "details": ""
+        },
+        {
+          "check_id": "full_end_to_end_benchmark_rerun",
+          "status": "NOT_VERIFIABLE",
+          "expected": "would require full deterministic rerun in separate output directory",
+          "observed": "NOT_RUN",
+          "details": "Closeout did not rerun all 1,034 origin-policy forecasts; source/config/folds/code/metrics checks are recorded separately."
+        }
+      ],
+      "note": "Static source/config/folds/code/metric reproducibility checked; full model forecast rerun marked NOT_VERIFIABLE because not executed."
+    }
+  },
+  "discrepancies": [
+    "Weekly insufficient_data fallback count discrepancy: artifacts contain 4 total weekly rows, but only 3 are Policy B and 1 is Policy A; the prior verbal statement of 'four weekly Policy B fallbacks' is not supported by artifacts.",
+    "paired_comparison.csv `rmse_b_minus_a` matches mean-of-origin delta for 80/80 products and matches pooled product delta for 27/80 products; product-level pooled diagnostics are in largest_policy_differences.csv.",
+    "paired_comparison.csv `wape_b_minus_a` matches mean-of-origin delta for 80/80 products and matches pooled product delta for 29/80 products; product-level pooled diagnostics are in largest_policy_differences.csv.",
+    "Full end-to-end benchmark rerun is NOT_VERIFIABLE (not executed); static source/config/folds/code/metric reproducibility checks are recorded.",
+    "DB verification in the source audit remains NOT_RUN; no database access was performed in closeout.",
+    "MAE-first sensitivity is identical to primary on all 1,030 defined origins in this run because WAPE and MAE rank identically for common actual arrays; separate files are preserved."
+  ],
+  "recommendation": "Policy A may be marked preferred on validation evidence only. Do not declare a final test winner or change production defaults, model registry, thresholds, or rollout decisions. Full benchmark rerun remains NOT_VERIFIABLE from artifacts alone because it was not executed.",
+  "tests": {
+    "command": "python -m pytest app/tests/test_mf04_6_zero_fill_policy_benchmark.py app/tests/test_mf04_6_extraction_audit.py -q -p no:cacheprovider",
+    "returncode": 0,
+    "summary": "13 passed in 7.30s",
+    "output": ".............                                                            [100%]\n13 passed in 7.30s",
+    "status": "PASS"
+  },
+  "benchmark_input_hashes": {
+    "aggregate_results_primary.csv": {
+      "size_bytes": 1104,
+      "sha256": "c67ae4fbc7a949378a8ecda1af6125ccbe91dec63e2ca1d01995be8b400e0400"
+    },
+    "benchmark_manifest.json": {
+      "size_bytes": 12676,
+      "sha256": "d4e68ba0248984cbd5217268e5f1addf1054c880407b0c8e2a28f8d682ecc50c"
+    },
+    "candidate_products.csv": {
+      "size_bytes": 11895,
+      "sha256": "79ee6191ac214bb9dc7e84cf59564cbb1e002ca124548949708b23f5e9c9e753"
+    },
+    "failures.csv": {
+      "size_bytes": 568,
+      "sha256": "3b1a20c559b9e989d9b156993f49f1cb9712038e7c1b73125b547f44b5c74f23"
+    },
+    "folds.csv": {
+      "size_bytes": 89167,
+      "sha256": "3090d607184f16380da2ec7870172b74d367869012535a4104cb499ef4076d7f"
+    },
+    "mae_first_sensitivity_aggregate.csv": {
+      "size_bytes": 1035,
+      "sha256": "000524bc692d7bcbad6ca74a5612cef9453d89f2b82ccccb39991939489bbf9d"
+    },
+    "mae_first_sensitivity_origin_results.csv": {
+      "size_bytes": 387893,
+      "sha256": "2fa5e009c59eb7bf71ed20f9a9e2334fa562031d338e4c1344450fa619a89e18"
+    },
+    "mae_first_sensitivity_predictions.csv": {
+      "size_bytes": 913011,
+      "sha256": "1cb7d9fa70c6fb22b416ea047cb96af6df943efe781d0a791c1b06c7bb9c54f0"
+    },
+    "origin_results_primary.csv": {
+      "size_bytes": 376574,
+      "sha256": "4e2c7d9fdb0f0c8c12cece21b0b0b661a0e2f8261eec46cc32da71de6839ce9c"
+    },
+    "paired_comparison.csv": {
+      "size_bytes": 20917,
+      "sha256": "ca3e19f72749d5e584411724c8037e563a6eadbb6b9239c3876a0d5e89d35837"
+    },
+    "predictions_primary.csv": {
+      "size_bytes": 913011,
+      "sha256": "1cb7d9fa70c6fb22b416ea047cb96af6df943efe781d0a791c1b06c7bb9c54f0"
+    },
+    "product_results_primary.csv": {
+      "size_bytes": 35558,
+      "sha256": "8a82a594d227a95411b1786cd16d697f1f28559acf7d686d31e587e07761bae4"
+    },
+    "report.md": {
+      "size_bytes": 3289,
+      "sha256": "c895626cda273ac7ff96e39e4490192405c120972670f9ea9ae6177d9272004c"
+    }
+  },
+  "closeout_files_created": {
+    "aggregate_weighting_audit.csv": {
+      "path": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\closeout\\aggregate_weighting_audit.csv",
+      "size_bytes": 6950,
+      "sha256": "493b6cfd30640ed69cad35be0c991e8b01167ae8e1f3100e2da5303a6cf1ac87"
+    },
+    "closeout_audit.py": {
+      "path": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\closeout\\closeout_audit.py",
+      "size_bytes": 74699,
+      "sha256": "409cd4a737160093a27b2dfccd90a36480ec6d857a0c1311d1f57cdbbcd06ecd"
+    },
+    "final_closeout_report.md": {
+      "path": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\closeout\\final_closeout_report.md",
+      "size_bytes": 9061,
+      "sha256": "d26e920605acdfb0f0c752298f61c09385a00179b16d07b35d5491635dccad35"
+    },
+    "largest_policy_differences.csv": {
+      "path": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\closeout\\largest_policy_differences.csv",
+      "size_bytes": 30982,
+      "sha256": "c953c8f7cb1152202f30913c5581bcbc1103e3417972a1910ffbb38303c10260"
+    },
+    "macro_product_metrics.csv": {
+      "path": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\closeout\\macro_product_metrics.csv",
+      "size_bytes": 8277,
+      "sha256": "7336ca8e5383a5348699e3fcc8dc9b6ff23dada25e626ae6cd9ac5158325f427"
+    },
+    "metric_edge_case_audit.csv": {
+      "path": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\closeout\\metric_edge_case_audit.csv",
+      "size_bytes": 1722,
+      "sha256": "672381dafd65886f7e176cea60d348f485fd7967bf3cb8312475426c4a77a6cd"
+    },
+    "paired_equivalence_audit.csv": {
+      "path": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\closeout\\paired_equivalence_audit.csv",
+      "size_bytes": 1821,
+      "sha256": "183f4c4f8068b2a27f42bd695c824b0868d58ef827cad9bdbe22f203abf583c3"
+    },
+    "reproducibility_audit.json": {
+      "path": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\closeout\\reproducibility_audit.json",
+      "size_bytes": 4630,
+      "sha256": "883d20c91beed83ed5daac92ab430150a408cff3029c28ce744534914246a44a"
+    },
+    "temporal_leakage_audit.csv": {
+      "path": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\closeout\\temporal_leakage_audit.csv",
+      "size_bytes": 1662,
+      "sha256": "589cd14cbd88caaa271938ff4dcc699ff4ed8231484b2e63fe778e945ee44bba"
+    },
+    "weekly_insufficient_data_audit.csv": {
+      "path": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\closeout\\weekly_insufficient_data_audit.csv",
+      "size_bytes": 1765,
+      "sha256": "e3bd9b5dfac740a631ed4301ed28681e2646ce7315419a753229c0ff6324850a"
+    },
+    "zero_total_actual_origins.csv": {
+      "path": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\closeout\\zero_total_actual_origins.csv",
+      "size_bytes": 23587,
+      "sha256": "8f2189fd7dc78c9d22134225889807a68ca04f016c4b1e4d03b49cbd68a4a72e"
+    }
+  }
+}

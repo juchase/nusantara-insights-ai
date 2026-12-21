@@ -1,0 +1,134 @@
+{
+  "overall_status": "NOT_VERIFIABLE",
+  "checks": [
+    {
+      "check_id": "source_csv_sha256_matches_expected",
+      "status": "PASS",
+      "expected": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+      "observed": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+      "details": ""
+    },
+    {
+      "check_id": "source_csv_sha256_matches_audit_manifest",
+      "status": "PASS",
+      "expected": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+      "observed": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+      "details": ""
+    },
+    {
+      "check_id": "audit_manifest_sha256_matches_benchmark_manifest",
+      "status": "PASS",
+      "expected": "114ac4526748e097b53f9cfa0759cfc819e26d3af2135ca76329a190e7077ebf",
+      "observed": "114ac4526748e097b53f9cfa0759cfc819e26d3af2135ca76329a190e7077ebf",
+      "details": ""
+    },
+    {
+      "check_id": "audit_manifest_csv_status_pass",
+      "status": "PASS",
+      "expected": "PASS",
+      "observed": "PASS",
+      "details": ""
+    },
+    {
+      "check_id": "audit_manifest_db_status_recorded_not_assumed",
+      "status": "PASS",
+      "expected": "NOT_RUN/PASS/FAIL",
+      "observed": "NOT_RUN",
+      "details": "DB verification was NOT_RUN in source audit; no DB access in closeout"
+    },
+    {
+      "check_id": "code_hash_module_sha256",
+      "status": "PASS",
+      "expected": "6971a5a2c6a00f90a527608d3a2402b062d028d43a7c839ea83836b5d9a2457d",
+      "observed": "6971a5a2c6a00f90a527608d3a2402b062d028d43a7c839ea83836b5d9a2457d",
+      "details": "C:\\skripsi\\worktrees\\main\\ai-service\\experiments\\mf04_6_zero_fill\\core.py"
+    },
+    {
+      "check_id": "code_hash_runner_sha256",
+      "status": "PASS",
+      "expected": "a9be99a987f7e12be6ce33fbfb5203f2f3d856b36c6f591f7a3693c8bfcc1bd9",
+      "observed": "a9be99a987f7e12be6ce33fbfb5203f2f3d856b36c6f591f7a3693c8bfcc1bd9",
+      "details": "C:\\skripsi\\worktrees\\main\\ai-service\\scripts\\mf04_6_zero_fill_policy_runner.py"
+    },
+    {
+      "check_id": "code_hash_audit_script_sha256",
+      "status": "PASS",
+      "expected": "3b0c26ed5c67a7bea49fd6a1bfe7244c172d91fec370339fab869d9fa629391f",
+      "observed": "3b0c26ed5c67a7bea49fd6a1bfe7244c172d91fec370339fab869d9fa629391f",
+      "details": "C:\\skripsi\\worktrees\\main\\ai-service\\scripts\\run_mf04_6_zero_fill_policy_audit.py"
+    },
+    {
+      "check_id": "python_version_matches_recorded",
+      "status": "PASS",
+      "expected": "3.14.2",
+      "observed": "3.14.2",
+      "details": "runtime version comparison only"
+    },
+    {
+      "check_id": "pandas_version_matches_recorded",
+      "status": "PASS",
+      "expected": "2.3.3",
+      "observed": "2.3.3",
+      "details": ""
+    },
+    {
+      "check_id": "numpy_version_matches_recorded",
+      "status": "PASS",
+      "expected": "2.4.0",
+      "observed": "2.4.0",
+      "details": ""
+    },
+    {
+      "check_id": "regenerated_daily_audit_counts_match",
+      "status": "PASS",
+      "expected": {
+        "rows": 15388,
+        "products": 40,
+        "quantity": 7455.0
+      },
+      "observed": {
+        "rows": 15388,
+        "products": 40,
+        "quantity": 7455.0
+      },
+      "details": ""
+    },
+    {
+      "check_id": "regenerated_weekly_primary_audit_counts_match",
+      "status": "PASS",
+      "expected": {
+        "rows": 2163,
+        "products": 40,
+        "quantity": 7319.0
+      },
+      "observed": {
+        "rows": 2163,
+        "products": 40,
+        "quantity": 7319.0
+      },
+      "details": ""
+    },
+    {
+      "check_id": "candidate_products_regenerated_from_source_match",
+      "status": "PASS",
+      "expected": "exact DataFrame equality",
+      "observed": true,
+      "details": ""
+    },
+    {
+      "check_id": "folds_regenerated_from_source_match",
+      "status": "PASS",
+      "expected": "exact DataFrame equality",
+      "observed": true,
+      "details": ""
+    },
+    {
+      "check_id": "full_end_to_end_benchmark_rerun",
+      "status": "NOT_VERIFIABLE",
+      "expected": "would require full deterministic rerun in separate output directory",
+      "observed": "NOT_RUN",
+      "details": "Closeout did not rerun all 1,034 origin-policy forecasts; source/config/folds/code/metrics checks are recorded separately."
+    }
+  ],
+  "note": "Static source/config/folds/code/metric reproducibility checked; full model forecast rerun marked NOT_VERIFIABLE because not executed."
+}

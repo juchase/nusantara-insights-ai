@@ -1,0 +1,334 @@
+{
+  "experiment_id": "MF04.6_zero_fill_policy_benchmark",
+  "artifact_version": "mf04_6_zero_fill_policy_v1",
+  "created_at_utc": "2026-12-19T20:13:34.088858Z",
+  "output_directory": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\benchmark",
+  "source_audit": {
+    "audit_manifest_path": "C:\\skripsi\\worktrees\\main\\ai-service\\backtesting_results\\mf04_6_zero_fill_policy_v1\\source_manifest.json",
+    "audit_manifest_sha256": "114ac4526748e097b53f9cfa0759cfc819e26d3af2135ca76329a190e7077ebf",
+    "audit_manifest_csv_status": "PASS",
+    "audit_manifest_db_status": "NOT_RUN",
+    "source_path": "C:\\skripsi\\worktrees\\main\\ai-service\\data\\olist_dataset_final.csv",
+    "source_sha256": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+    "audit_aggregate_counts": {
+      "raw_sales_records": 4394,
+      "raw_total_quantity": 7455.0,
+      "products": 40,
+      "daily": {
+        "products": 40,
+        "daily_records": 15388,
+        "active_days": 4394,
+        "zero_filled_days": 10994,
+        "daily_quantity": 7455.0,
+        "effective_end_max": "2018-08-27"
+      },
+      "weekly_primary": {
+        "products": 40,
+        "weekly_records": 2163,
+        "weekly_quantity": 7319.0
+      },
+      "weekly_secondary": {
+        "products": 40,
+        "weekly_records": 2233,
+        "weekly_quantity": 7455.0
+      }
+    }
+  },
+  "policies": {
+    "ZERO_FILL_THROUGH_CUTOFF": "Zero-fill every period through origin cutoff in training history.",
+    "EXCLUDE_TRAILING_ZERO_PERIODS": "Zero-fill through cutoff then remove only trailing zero periods from training; internal zeros preserved."
+  },
+  "scope": {
+    "policy_ab_benchmark_executed": true,
+    "production_changes": false,
+    "db_access": false,
+    "policy_winner_claimed": false
+  },
+  "candidate_universe": {
+    "products": 40,
+    "products_by_frequency": {
+      "daily": 40,
+      "weekly": 40
+    },
+    "frozen_with_canonical_policy_a_history": true
+  },
+  "split_and_folds": {
+    "method": "per-product chronological 60/20/20 split; rolling-origin complete horizons inside validation only",
+    "ratios": {
+      "train": 0.6,
+      "validation": 0.2,
+      "test": 0.2
+    },
+    "daily_horizon": 7,
+    "weekly_horizon": 4,
+    "folds_by_frequency": {
+      "daily": 423,
+      "weekly": 94
+    },
+    "total_folds": 517,
+    "origin_cutoff_min": "2017-10-29",
+    "origin_cutoff_max": "2018-07-04",
+    "test_holdout_used_for_training_or_evaluation": false,
+    "folds_file": "folds.csv"
+  },
+  "preprocessing": {
+    "source_csv": "C:\\skripsi\\worktrees\\main\\ai-service\\data\\olist_dataset_final.csv",
+    "source_sha256": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+    "daily": "Raw sales <= cutoff; prepare_daily_history with data_through_date=cutoff for Policy A; Policy B trims trailing zero days only.",
+    "weekly": "Raw sales <= cutoff; daily Policy A history to cutoff then aggregate_weekly_history(include_partial_weeks=False); Policy B trims trailing zero weeks only.",
+    "training_history_built_independently_per_origin": true,
+    "audit_series_not_reused_as_training_input": true
+  },
+  "model_selection": {
+    "candidate_models": [
+      "naive",
+      "sma",
+      "wma",
+      "ses",
+      "holt",
+      "croston",
+      "sba",
+      "tsb"
+    ],
+    "primary_ordering": "WAPE (defined first; undefined last) -> MAE -> RMSE -> model name",
+    "primary_implementation": "existing selection_core.rank_production_evaluations",
+    "internal_validation_window": "last two complete horizons inside policy training history only",
+    "min_internal_train_points": {
+      "daily": 21,
+      "weekly": 8
+    },
+    "internal_validation_folds": 2,
+    "mae_first_sensitivity": "separate artifact files only; ordering MAE -> RMSE -> WAPE -> model name; never used for primary decision",
+    "candidate_extensions_excluded": [
+      "holt_winters_7",
+      "sarima_7",
+      "arima"
+    ],
+    "exclusion_reason": "expensive statistical extensions omitted from isolated zero-fill policy benchmark; fixed common candidate set used for both policies"
+  },
+  "metrics_definitions": {
+    "wape": "100 * sum(abs(actual - forecast)) / sum(actual); None when sum(actual) == 0, never replaced by zero",
+    "mae": "mean(abs(actual - forecast))",
+    "rmse": "sqrt(mean((actual - forecast)^2))",
+    "bias": "mean(forecast - actual); positive = over-forecast",
+    "zero_forecast_rate": "fraction of individual forecasts equal to zero",
+    "actual_zero_rate": "fraction of individual actual values equal to zero",
+    "all_zero_horizon_rate": "fraction of origin horizons where all actual values are zero (WAPE undefined horizon)",
+    "forecast_all_zero_horizon_rate": "fraction of origin horizons where all forecast values are zero"
+  },
+  "aggregate_primary": [
+    {
+      "n_observations": 2961,
+      "mae": 0.6741257701576254,
+      "rmse": 1.1278179160440522,
+      "wape": 128.9461502220109,
+      "bias": 0.0531936586828332,
+      "forecast_total": 1705.5064233598691,
+      "actual_total": 1548.0,
+      "zero_forecast_rate": 0.3877068557919622,
+      "actual_zero_rate": 0.6744343127321851,
+      "all_zero_horizon_rate": 0.18912529550827423,
+      "forecast_all_zero_horizon_rate": 0.3877068557919622,
+      "frequency": "daily",
+      "policy": "ZERO_FILL_THROUGH_CUTOFF",
+      "expected_origins": 423,
+      "successful_origins": 423,
+      "failed_origins": 0,
+      "products_with_predictions": 40
+    },
+    {
+      "n_observations": 2961,
+      "mae": 0.9551331853895203,
+      "rmse": 1.2802193052860638,
+      "wape": 182.69698720532105,
+      "bias": 0.5453185249384811,
+      "forecast_total": 3162.688152342843,
+      "actual_total": 1548.0,
+      "zero_forecast_rate": 0.0,
+      "actual_zero_rate": 0.6744343127321851,
+      "all_zero_horizon_rate": 0.18912529550827423,
+      "forecast_all_zero_horizon_rate": 0.0,
+      "frequency": "daily",
+      "policy": "EXCLUDE_TRAILING_ZERO_PERIODS",
+      "expected_origins": 423,
+      "successful_origins": 423,
+      "failed_origins": 0,
+      "products_with_predictions": 40
+    },
+    {
+      "n_observations": 376,
+      "mae": 2.693446962754291,
+      "rmse": 5.047834150951302,
+      "wape": 70.96959060936324,
+      "bias": -0.10264611231799775,
+      "forecast_total": 1388.4050617684327,
+      "actual_total": 1427.0,
+      "zero_forecast_rate": 0.09574468085106383,
+      "actual_zero_rate": 0.15159574468085107,
+      "all_zero_horizon_rate": 0.0425531914893617,
+      "forecast_all_zero_horizon_rate": 0.09574468085106383,
+      "frequency": "weekly",
+      "policy": "ZERO_FILL_THROUGH_CUTOFF",
+      "expected_origins": 94,
+      "successful_origins": 94,
+      "failed_origins": 0,
+      "products_with_predictions": 40
+    },
+    {
+      "n_observations": 376,
+      "mae": 2.7327603284483715,
+      "rmse": 5.062037142660196,
+      "wape": 72.00545784839437,
+      "bias": 0.2741934756256142,
+      "forecast_total": 1530.096746835231,
+      "actual_total": 1427.0,
+      "zero_forecast_rate": 0.0,
+      "actual_zero_rate": 0.15159574468085107,
+      "all_zero_horizon_rate": 0.0425531914893617,
+      "forecast_all_zero_horizon_rate": 0.0,
+      "frequency": "weekly",
+      "policy": "EXCLUDE_TRAILING_ZERO_PERIODS",
+      "expected_origins": 94,
+      "successful_origins": 94,
+      "failed_origins": 0,
+      "products_with_predictions": 40
+    }
+  ],
+  "aggregate_mae_first_sensitivity": [
+    {
+      "n_observations": 2961,
+      "mae": 0.6741257701576254,
+      "rmse": 1.1278179160440522,
+      "wape": 128.9461502220109,
+      "bias": 0.0531936586828332,
+      "forecast_total": 1705.5064233598691,
+      "actual_total": 1548.0,
+      "zero_forecast_rate": 0.3877068557919622,
+      "actual_zero_rate": 0.6744343127321851,
+      "all_zero_horizon_rate": 0.18912529550827423,
+      "forecast_all_zero_horizon_rate": 0.0,
+      "frequency": "daily",
+      "policy": "ZERO_FILL_THROUGH_CUTOFF",
+      "expected_origins": 423,
+      "successful_origins": 423,
+      "failed_origins": 0
+    },
+    {
+      "n_observations": 2961,
+      "mae": 0.9551331853895203,
+      "rmse": 1.2802193052860638,
+      "wape": 182.69698720532105,
+      "bias": 0.5453185249384811,
+      "forecast_total": 3162.688152342843,
+      "actual_total": 1548.0,
+      "zero_forecast_rate": 0.0,
+      "actual_zero_rate": 0.6744343127321851,
+      "all_zero_horizon_rate": 0.18912529550827423,
+      "forecast_all_zero_horizon_rate": 0.0,
+      "frequency": "daily",
+      "policy": "EXCLUDE_TRAILING_ZERO_PERIODS",
+      "expected_origins": 423,
+      "successful_origins": 423,
+      "failed_origins": 0
+    },
+    {
+      "n_observations": 376,
+      "mae": 2.693446962754291,
+      "rmse": 5.047834150951302,
+      "wape": 70.96959060936324,
+      "bias": -0.10264611231799775,
+      "forecast_total": 1388.4050617684327,
+      "actual_total": 1427.0,
+      "zero_forecast_rate": 0.09574468085106383,
+      "actual_zero_rate": 0.15159574468085107,
+      "all_zero_horizon_rate": 0.0425531914893617,
+      "forecast_all_zero_horizon_rate": 0.0,
+      "frequency": "weekly",
+      "policy": "ZERO_FILL_THROUGH_CUTOFF",
+      "expected_origins": 94,
+      "successful_origins": 94,
+      "failed_origins": 0
+    },
+    {
+      "n_observations": 376,
+      "mae": 2.7327603284483715,
+      "rmse": 5.062037142660196,
+      "wape": 72.00545784839437,
+      "bias": 0.2741934756256142,
+      "forecast_total": 1530.096746835231,
+      "actual_total": 1427.0,
+      "zero_forecast_rate": 0.0,
+      "actual_zero_rate": 0.15159574468085107,
+      "all_zero_horizon_rate": 0.0425531914893617,
+      "forecast_all_zero_horizon_rate": 0.0,
+      "frequency": "weekly",
+      "policy": "EXCLUDE_TRAILING_ZERO_PERIODS",
+      "expected_origins": 94,
+      "successful_origins": 94,
+      "failed_origins": 0
+    }
+  ],
+  "origin_result_counts": [
+    {
+      "frequency": "daily",
+      "policy": "EXCLUDE_TRAILING_ZERO_PERIODS",
+      "count": 423
+    },
+    {
+      "frequency": "daily",
+      "policy": "ZERO_FILL_THROUGH_CUTOFF",
+      "count": 423
+    },
+    {
+      "frequency": "weekly",
+      "policy": "EXCLUDE_TRAILING_ZERO_PERIODS",
+      "count": 94
+    },
+    {
+      "frequency": "weekly",
+      "policy": "ZERO_FILL_THROUGH_CUTOFF",
+      "count": 94
+    }
+  ],
+  "failures": {
+    "count": 0,
+    "file": "failures.csv"
+  },
+  "paired_comparison": {
+    "file": "paired_comparison.csv",
+    "note": "Descriptive B minus A deltas and paired origin win/tie/loss counts; no automatic policy winner declared."
+  },
+  "artifacts": [
+    "benchmark_manifest.json",
+    "candidate_products.csv",
+    "folds.csv",
+    "origin_results_primary.csv",
+    "predictions_primary.csv",
+    "product_results_primary.csv",
+    "aggregate_results_primary.csv",
+    "mae_first_sensitivity_origin_results.csv",
+    "mae_first_sensitivity_predictions.csv",
+    "mae_first_sensitivity_aggregate.csv",
+    "paired_comparison.csv",
+    "failures.csv",
+    "report.md"
+  ],
+  "limitations": [
+    "Benchmark uses per-product validation rolling-origin folds only; final 20% chronological test holdout is not used for training, model selection, or evaluation.",
+    "Per-origin models are selected using internal last-two-complete-horizon walk-forward validation from the policy-specific training history only.",
+    "Candidate set is fixed to eight production base models; seasonal/ARIMA extensions are excluded for tractability.",
+    "No policy winner is claimed automatically; inspect paired results and limitations before interpretation."
+  ],
+  "code_provenance": {
+    "module_path": "C:\\skripsi\\worktrees\\main\\ai-service\\experiments\\mf04_6_zero_fill\\core.py",
+    "module_sha256": "6971a5a2c6a00f90a527608d3a2402b062d028d43a7c839ea83836b5d9a2457d",
+    "runner_path": "C:\\skripsi\\worktrees\\main\\ai-service\\scripts\\mf04_6_zero_fill_policy_runner.py",
+    "runner_sha256": "a9be99a987f7e12be6ce33fbfb5203f2f3d856b36c6f591f7a3693c8bfcc1bd9",
+    "audit_script_path": "C:\\skripsi\\worktrees\\main\\ai-service\\scripts\\run_mf04_6_zero_fill_policy_audit.py",
+    "audit_script_sha256": "3b0c26ed5c67a7bea49fd6a1bfe7244c172d91fec370339fab869d9fa629391f",
+    "python_version": "3.14.2",
+    "pandas_version": "2.3.3",
+    "numpy_version": "2.4.0",
+    "workers_used": 4
+  }
+}

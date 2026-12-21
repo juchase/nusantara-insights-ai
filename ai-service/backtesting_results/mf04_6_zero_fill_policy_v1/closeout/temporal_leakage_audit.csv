@@ -1,0 +1,11 @@
+check_id,scope,expected,observed,violations,status,details
+every_training_observation_date_not_after_cutoff,rebuilt histories for all 1034 origin-policy rows,0,0,0,PASS,reconstructed from raw CSV using core.build_policy_training_history; max history date <= origin cutoff
+every_training_observation_date_before_forecast_target_start,rebuilt histories for all 1034 origin-policy rows,0,0,0,PASS,strictly earlier than target_start (forecast origin next period)
+origin_cutoff_strictly_before_target_start,all 517 folds / 1034 origin rows,0,0,0,PASS,origin_cutoff_date < target_start_date
+training_dates_do_not_overlap_target_dates,rebuilt histories vs frozen targets,0,0,0,PASS,no target timestamp appears in its policy training history
+rebuilt_training_history_matches_origin_metadata,origin_results_primary.csv,0,0,0,PASS,rebuilt histories checked=1034
+prediction_target_dates_strictly_after_cutoff,all 6674 prediction rows,0,0,0,PASS,target_date > origin_cutoff_date
+prediction_target_dates_within_validation_before_test,all 6674 prediction rows,0,0,0,PASS,target_date <= validation_end_date and no target in final test date range
+no_final_test_date_enters_training,rebuilt training histories vs candidate test boundaries,0,0,0,PASS,no training observation date >= test_start_date
+selection_function_accepts_only_training_history_and_frequency,experiments/mf04_6_zero_fill/core.py,"['history', 'frequency']","['history', 'frequency']",0,PASS,static signature/contract check; no target dates or test data parameter
+no_final_test_date_in_predictions,predictions_primary.csv,0,0,0,PASS,target dates checked against candidate_products test_start/test_end

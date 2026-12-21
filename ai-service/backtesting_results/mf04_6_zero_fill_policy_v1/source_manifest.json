@@ -1,0 +1,200 @@
+{
+  "experiment_id": "MF04.6_zero_fill_policy",
+  "manifest_schema_version": "1.0",
+  "audit_timestamp_utc": "2026-12-19T20:00:19.420052+00:00",
+  "source_path": "C:\\skripsi\\worktrees\\main\\ai-service\\data\\olist_dataset_final.csv",
+  "source_file_size_bytes": 536517,
+  "source_sha256": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+  "expected_baseline": {
+    "sha256": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+    "file_size_bytes": 536517,
+    "csv_data_rows": 7221,
+    "non_null_sales_records": 4394,
+    "distinct_products": 40,
+    "total_quantity": 7455.0,
+    "first_transaction_date": "2017-01-15",
+    "last_transaction_date": "2018-08-27"
+  },
+  "observed_baseline": {
+    "sha256": "85ed0610bcf841909efa0b8ba8be6699c9a8c6110f5ea5f0950cee55eb7401ef",
+    "file_size_bytes": 536517,
+    "csv_data_rows": 7221,
+    "non_null_sales_records": 4394,
+    "distinct_products": 40,
+    "total_quantity": 7455.0,
+    "first_transaction_date": "2017-01-15",
+    "last_transaction_date": "2018-08-27"
+  },
+  "csv_verification_status": "PASS",
+  "csv_verification_checks": {
+    "sha256": true,
+    "file_size_bytes": true,
+    "csv_data_rows": true,
+    "non_null_sales_records": true,
+    "distinct_products": true,
+    "total_quantity": true,
+    "first_transaction_date": true,
+    "last_transaction_date": true,
+    "no_invalid_dates": true,
+    "no_invalid_quantities": true,
+    "no_negative_quantities": true,
+    "no_non_integer_quantities": true,
+    "no_duplicate_sales_product_date": true
+  },
+  "csv_loader_reconciliation": {
+    "loader_rows": 4394,
+    "explicit_rows": 4394,
+    "rows_equal": true
+  },
+  "csv_row_diagnostics": {
+    "csv_record_count_including_header": 7222,
+    "csv_data_record_count_csv_reader": 7221,
+    "csv_physical_line_count": 7222,
+    "parsed_data_rows": 7221,
+    "null_date_count": 0,
+    "invalid_date_count": 0,
+    "null_sales_count": 2827,
+    "invalid_quantity_count": 0,
+    "negative_quantity_count": 0,
+    "non_integer_quantity_count": 0,
+    "exact_duplicate_rows": 0,
+    "duplicate_product_date_all_rows": 2827,
+    "duplicate_product_date_sales_rows": 0,
+    "duplicate_exact_sales_rows": 0,
+    "null_or_blank_product_keys": 0,
+    "product_key_length_counts": {
+      "32": 7221
+    }
+  },
+  "db_verification_status": "NOT_RUN",
+  "db_verification_reason": "MF04_AUDIT_DATABASE_URL is not set; no database connection attempted.",
+  "db_verification": {
+    "status": "NOT_RUN",
+    "reason": "MF04_AUDIT_DATABASE_URL is not set; no database connection attempted.",
+    "rows": [],
+    "ignored_candidates": [],
+    "mismatches": []
+  },
+  "watermark": "2018-08-27",
+  "watermark_scope": "Global dataset watermark recorded as 2018-08-27. Option A baseline audit uses per-product daily calendar ending at each product's last transaction date; no scalar global watermark extension was applied.",
+  "date_parsing_format": "%Y-%m-%d",
+  "product_key_mapping_rule": "Canonical CSV product key is the exact 32-character Olist product hash in the `product` column. DB mapping (when DB audit runs) must use verified exact identifiers (LegacyProductMigration source/target IDs, Product.id, or externalProductKey), never display-name prefix. One non-empty candidate per key is selected deterministically by ascending (Dataset.createdAt, Dataset.id, Product.id); duplicate copies are not aggregated.",
+  "daily_preprocessing_rule": "Existing prepare_daily_history()/prepare_daily_data() semantics: aggregate quantity by product and UTC date, zero-fill internal missing days from first valid transaction to each product's last transaction (Option A), clip negative values, sum duplicate dates. Global watermark is recorded separately and is not applied as a scalar extension.",
+  "weekly_primary_rule": "Existing aggregate_weekly_history(include_partial_weeks=False): ISO Monday-Sunday weeks labeled by Monday; drop partial first week when first transaction is not Monday and partial last week when last transaction is not Sunday; zero-fill missing full weeks.",
+  "weekly_secondary_rule": "Diagnostic only: aggregate_weekly_history(include_partial_weeks=True); retain boundary partial weeks using only observed daily quantities in range.",
+  "partial_week_behavior": {
+    "primary": "excluded at product boundary when first transaction is not Monday or last transaction is not Sunday",
+    "secondary": "included diagnostic with observed quantities only",
+    "primary_excluded_week_rows": 70,
+    "primary_excluded_quantity": 136.0,
+    "per_product_exclusions_file": "weekly_audit_primary.csv"
+  },
+  "aggregate_counts": {
+    "raw_sales_records": 4394,
+    "raw_total_quantity": 7455.0,
+    "products": 40,
+    "daily": {
+      "products": 40,
+      "daily_records": 15388,
+      "active_days": 4394,
+      "zero_filled_days": 10994,
+      "daily_quantity": 7455.0,
+      "effective_end_max": "2018-08-27"
+    },
+    "weekly_primary": {
+      "products": 40,
+      "weekly_records": 2163,
+      "weekly_quantity": 7319.0
+    },
+    "weekly_secondary": {
+      "products": 40,
+      "weekly_records": 2233,
+      "weekly_quantity": 7455.0
+    }
+  },
+  "preprocessing_checks": {
+    "daily_status": "PASS",
+    "daily_checks": {
+      "products": true,
+      "daily_records": true,
+      "active_days": true,
+      "zero_filled_days": true,
+      "daily_quantity": true,
+      "effective_end_max": true,
+      "daily_quantity_equals_raw": true
+    },
+    "weekly_primary_status": "PASS",
+    "weekly_primary_checks": {
+      "products": true,
+      "weekly_records": true,
+      "weekly_quantity": true
+    },
+    "weekly_secondary_status": "PASS",
+    "weekly_secondary_checks": {
+      "products": true,
+      "weekly_records": true,
+      "weekly_quantity": true,
+      "weekly_quantity_equals_raw": true
+    },
+    "expected_daily": {
+      "products": 40,
+      "daily_records": 15388,
+      "active_days": 4394,
+      "zero_filled_days": 10994,
+      "daily_quantity": 7455.0,
+      "effective_end_max": "2018-08-27"
+    },
+    "expected_weekly_primary": {
+      "products": 40,
+      "weekly_records": 2163,
+      "weekly_quantity": 7319.0
+    },
+    "expected_weekly_secondary": {
+      "products": 40,
+      "weekly_records": 2233,
+      "weekly_quantity": 7455.0
+    }
+  },
+  "per_product_manifest_file": "product_manifest.csv",
+  "artifact_files": [
+    "source_manifest.json",
+    "product_manifest.csv",
+    "daily_audit.csv",
+    "weekly_audit_primary.csv",
+    "weekly_audit_secondary.csv",
+    "audit_report.md"
+  ],
+  "daily_fingerprint_algorithm": "SHA-256 over UTF-8 lines `YYYY-MM-DD,quantity` sorted by date, quantity rendered as integer when integral else .12g",
+  "limitations": [
+    "Audit is baseline extraction only; Policy A/B benchmark was not run.",
+    "Option A per-product calendar ending at last transaction differs from production dataset-level scalar watermark extension; this is intentional for the approved baseline audit.",
+    "Database verification is NOT_RUN unless MF04_AUDIT_DATABASE_URL is explicitly provided."
+  ],
+  "known_discrepancies": [
+    "Database verification NOT_RUN because MF04_AUDIT_DATABASE_URL was not set; no DB connection attempted.",
+    "Primary weekly excludes partial boundary weeks: 70 week rows and 136.0 quantity excluded; secondary diagnostic retains them.",
+    "Existing legacy audit_report.json weekly count (2,230) corresponds to old W-MON resample partial-bin behavior and is not used as the MF04.6 primary weekly output."
+  ],
+  "policy_ab_benchmark_run": false,
+  "code_provenance": {
+    "audit_script_path": "C:\\skripsi\\worktrees\\main\\ai-service\\scripts\\run_mf04_6_zero_fill_policy_audit.py",
+    "audit_script_sha256": "3b0c26ed5c67a7bea49fd6a1bfe7244c172d91fec370339fab869d9fa629391f",
+    "python_version": "3.14.2",
+    "pandas_version": "2.3.3",
+    "numpy_version": "2.4.0",
+    "existing_modules": {
+      "data_loader.py": {
+        "path": "ai-service/app/services/backtesting/data_loader.py",
+        "sha256": "3c6bfe74c400d14c22246be946865426963543013689dc336349e04e4d009a6e"
+      },
+      "preprocessing.py": {
+        "path": "ai-service/app/services/backtesting/preprocessing.py",
+        "sha256": "3bee04a393f699dc6364eff3ab2c33979c1a1dba5ef8cfcbed511e987793496c"
+      },
+      "prediction_repository.py": {
+        "path": "ai-service/app/services/forecasting_v2/prediction_repository.py",
+        "sha256": "521618418dedb8f02bb012f6f20f00e5b8049ccc7b1e80ec85e96913a1f404e8"
+      }
+    }
+  }
+}

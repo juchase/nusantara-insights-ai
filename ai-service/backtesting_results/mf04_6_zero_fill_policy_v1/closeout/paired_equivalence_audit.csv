@@ -1,0 +1,15 @@
+check_id,scope,expected,observed,status,details
+predictions_unique_policy_target_key,all_predictions,0,0,PASS,"duplicate (frequency, product_id, fold_index, policy, target_date) rows"
+policy_keysets_equal,daily,2961,2961,PASS,"identical (product_id, fold_index, target_date) keysets"
+paired_actual_values_equal,daily,2961,2961,PASS,actual hash A=8d39f991ad3df40c19a3dde8c8feedd17bb8231020bef190830bdd4e701f4b32 B=8d39f991ad3df40c19a3dde8c8feedd17bb8231020bef190830bdd4e701f4b32
+paired_origin_target_metadata_equal,daily,2961,2961,PASS,"origin_cutoff_date, target_start_date, target_end_date, horizon_step"
+predictions_match_frozen_fold_targets_actuals,daily,0,0,PASS,target dates and actual values match folds.csv for both policies
+complete_horizon_length_per_origin,daily,0,0,PASS,expected horizon 7
+policy_keysets_equal,weekly,376,376,PASS,"identical (product_id, fold_index, target_date) keysets"
+paired_actual_values_equal,weekly,376,376,PASS,actual hash A=80e6fc2722168065fad074b2418b39c954d09497eaed6fe5ef57d718f7345e3d B=80e6fc2722168065fad074b2418b39c954d09497eaed6fe5ef57d718f7345e3d
+paired_origin_target_metadata_equal,weekly,376,376,PASS,"origin_cutoff_date, target_start_date, target_end_date, horizon_step"
+predictions_match_frozen_fold_targets_actuals,weekly,0,0,PASS,target dates and actual values match folds.csv for both policies
+complete_horizon_length_per_origin,weekly,0,0,PASS,expected horizon 4
+origin_policy_keysets_equal,all_origins,517,517,PASS,identical frequency/product/fold origin keysets
+origin_policy_target_metadata_equal,all_origins,517,517,PASS,"origin_cutoff_date, target_start_date, target_end_date, actual_total"
+paired_comparison_counts_match_origins,paired_comparison.csv,0,0,PASS,fold counts and origin win/tie/loss counts recomputed from origin_results_primary.csv

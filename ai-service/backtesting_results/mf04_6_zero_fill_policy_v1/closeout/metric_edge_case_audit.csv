@@ -1,0 +1,13 @@
+check_id,scope,expected,observed,status,details
+zero_total_actual_origin_wape_is_null,origin_results_primary.csv,0,0,PASS,"zero-total-actual origins=168; wape must be null/NaN, never zero"
+zero_total_actual_no_zero_wape_substitution,origin_results_primary.csv,0,0,PASS,verify WAPE was not replaced with zero when actual total is zero
+nonzero_actual_origin_wape_defined,origin_results_primary.csv,0,0,PASS,nonzero actual origins=866
+predictions_finite_nonnegative,predictions_primary.csv,0,0,PASS,finite and non-negative actual/forecast values
+all_origin_prediction_horizons_complete,predictions_primary.csv,0,0,PASS,each origin/policy has exactly 7 daily or 4 weekly target rows
+origin_metric_rows_recompute_exactly,origin_results_primary.csv,0,0,PASS,wape=None handling and horizon rates verified against predictions
+product_wape_null_when_actual_zero,product_results_primary.csv,0,0,PASS,zero-actual products=4
+aggregate_wape_defined_and_nonzero,aggregate_results_primary.csv,True,True,PASS,"values=[128.9461502220109, 182.69698720532105, 70.96959060936324, 72.00545784839437]"
+mae_first_sensitivity_selected_models_identical_to_primary,mae_first_sensitivity_*,0,0,PASS,separate MAE-first files; difference count vs primary
+mae_first_sensitivity_predictions_identical_to_primary,mae_first_sensitivity_predictions.csv,True,True,PASS,separate sensitivity forecast/actual rows equal primary in this run
+mae_first_sensitivity_name_present,mae_first_sensitivity_origin_results.csv,1034,1034,PASS,separate sensitivity artifact marks MAE_FIRST rows
+mae_first_sensitivity_aggregate_matches_on_common_columns,mae_first_sensitivity_aggregate.csv,0,0,PASS,common metric columns only; sensitivity files remain separate

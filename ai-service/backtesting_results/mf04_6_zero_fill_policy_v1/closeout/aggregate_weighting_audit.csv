@@ -1,0 +1,45 @@
+frequency,policy,metric,aggregate_recorded,recomputed_weighted_pooled,match,simple_origin_mean,product_macro_mean,weighting_method
+daily,ZERO_FILL_THROUGH_CUTOFF,n_observations,2961.0,2961.0,True,7.0,,pooled observation-level metric
+daily,ZERO_FILL_THROUGH_CUTOFF,mae,0.6741257701576254,0.6741257701576254,True,0.6741257701576254,0.6903607708220673,pooled observation-level metric
+daily,ZERO_FILL_THROUGH_CUTOFF,rmse,1.1278179160440522,1.1278179160440522,True,0.8535136900610625,1.009530202056139,pooled observation-level metric
+daily,ZERO_FILL_THROUGH_CUTOFF,wape,128.9461502220109,128.9461502220109,True,161.9251429533813,146.4653319747956,ratio of summed absolute error to summed actual; pooled across all horizon observations
+daily,ZERO_FILL_THROUGH_CUTOFF,bias,0.0531936586828332,0.0531936586828332,True,0.0531936586828332,0.08182071635252203,pooled observation-level metric
+daily,ZERO_FILL_THROUGH_CUTOFF,forecast_total,1705.5064233598691,1705.5064233598691,True,4.031930078864939,42.637660583996734,pooled observation-level metric
+daily,ZERO_FILL_THROUGH_CUTOFF,actual_total,1548.0,1548.0,True,3.6595744680851063,38.7,pooled observation-level metric
+daily,ZERO_FILL_THROUGH_CUTOFF,zero_forecast_rate,0.3877068557919622,0.3877068557919622,True,0.3877068557919622,0.3730983252858253,pooled observation-level metric
+daily,ZERO_FILL_THROUGH_CUTOFF,actual_zero_rate,0.6744343127321851,0.6744343127321851,True,0.6744343127321849,0.6726615894026609,pooled observation-level metric
+daily,ZERO_FILL_THROUGH_CUTOFF,all_zero_horizon_rate,0.1891252955082742,0.18912529550827423,True,0.18912529550827423,0.1967518939393939,unweighted mean over successful origin horizons
+daily,ZERO_FILL_THROUGH_CUTOFF,forecast_all_zero_horizon_rate,0.3877068557919622,0.3877068557919622,True,0.3877068557919622,0.3730983252858253,unweighted mean over successful origin horizons
+daily,EXCLUDE_TRAILING_ZERO_PERIODS,n_observations,2961.0,2961.0,True,7.0,,pooled observation-level metric
+daily,EXCLUDE_TRAILING_ZERO_PERIODS,mae,0.9551331853895204,0.9551331853895203,True,0.9551331853895203,0.9649815353459766,pooled observation-level metric
+daily,EXCLUDE_TRAILING_ZERO_PERIODS,rmse,1.2802193052860638,1.2802193052860638,True,1.0733320342156591,1.1939746978208265,pooled observation-level metric
+daily,EXCLUDE_TRAILING_ZERO_PERIODS,wape,182.69698720532105,182.69698720532105,True,245.69261146894237,256.01180099740384,ratio of summed absolute error to summed actual; pooled across all horizon observations
+daily,EXCLUDE_TRAILING_ZERO_PERIODS,bias,0.5453185249384811,0.5453185249384811,True,0.5453185249384811,0.5685165483574603,pooled observation-level metric
+daily,EXCLUDE_TRAILING_ZERO_PERIODS,forecast_total,3162.688152342843,3162.688152342843,True,7.4768041426544745,79.06720380857107,pooled observation-level metric
+daily,EXCLUDE_TRAILING_ZERO_PERIODS,actual_total,1548.0,1548.0,True,3.6595744680851063,38.7,pooled observation-level metric
+daily,EXCLUDE_TRAILING_ZERO_PERIODS,zero_forecast_rate,0.0,0.0,True,0.0,0.0,pooled observation-level metric
+daily,EXCLUDE_TRAILING_ZERO_PERIODS,actual_zero_rate,0.6744343127321851,0.6744343127321851,True,0.6744343127321849,0.6726615894026609,pooled observation-level metric
+daily,EXCLUDE_TRAILING_ZERO_PERIODS,all_zero_horizon_rate,0.1891252955082742,0.18912529550827423,True,0.18912529550827423,0.1967518939393939,unweighted mean over successful origin horizons
+daily,EXCLUDE_TRAILING_ZERO_PERIODS,forecast_all_zero_horizon_rate,0.0,0.0,True,0.0,0.0,unweighted mean over successful origin horizons
+weekly,ZERO_FILL_THROUGH_CUTOFF,n_observations,376.0,376.0,True,4.0,,pooled observation-level metric
+weekly,ZERO_FILL_THROUGH_CUTOFF,mae,2.693446962754291,2.693446962754291,True,2.693446962754291,2.7224226666541083,pooled observation-level metric
+weekly,ZERO_FILL_THROUGH_CUTOFF,rmse,5.047834150951302,5.047834150951302,True,3.112612330717711,3.4280456796788727,pooled observation-level metric
+weekly,ZERO_FILL_THROUGH_CUTOFF,wape,70.96959060936324,70.96959060936324,True,92.04980761642348,82.94019266926955,ratio of summed absolute error to summed actual; pooled across all horizon observations
+weekly,ZERO_FILL_THROUGH_CUTOFF,bias,-0.1026461123179977,-0.10264611231799775,True,-0.10264611231799772,-0.11083848398472256,pooled observation-level metric
+weekly,ZERO_FILL_THROUGH_CUTOFF,forecast_total,1388.4050617684327,1388.4050617684327,True,14.7702666145578,34.71012654421082,pooled observation-level metric
+weekly,ZERO_FILL_THROUGH_CUTOFF,actual_total,1427.0,1427.0,True,15.180851063829786,35.675,pooled observation-level metric
+weekly,ZERO_FILL_THROUGH_CUTOFF,zero_forecast_rate,0.0957446808510638,0.09574468085106383,True,0.09574468085106383,0.11666666666666665,pooled observation-level metric
+weekly,ZERO_FILL_THROUGH_CUTOFF,actual_zero_rate,0.151595744680851,0.15159574468085107,True,0.15159574468085107,0.15260416666666665,pooled observation-level metric
+weekly,ZERO_FILL_THROUGH_CUTOFF,all_zero_horizon_rate,0.0425531914893617,0.0425531914893617,True,0.0425531914893617,0.04375,unweighted mean over successful origin horizons
+weekly,ZERO_FILL_THROUGH_CUTOFF,forecast_all_zero_horizon_rate,0.0957446808510638,0.09574468085106383,True,0.09574468085106383,0.11666666666666665,unweighted mean over successful origin horizons
+weekly,EXCLUDE_TRAILING_ZERO_PERIODS,n_observations,376.0,376.0,True,4.0,,pooled observation-level metric
+weekly,EXCLUDE_TRAILING_ZERO_PERIODS,mae,2.7327603284483715,2.7327603284483715,True,2.7327603284483715,2.829815901212813,pooled observation-level metric
+weekly,EXCLUDE_TRAILING_ZERO_PERIODS,rmse,5.062037142660196,5.062037142660196,True,3.1153899276776507,3.4724348005164387,pooled observation-level metric
+weekly,EXCLUDE_TRAILING_ZERO_PERIODS,wape,72.00545784839437,72.00545784839437,True,95.46071604884325,83.50805565745736,ratio of summed absolute error to summed actual; pooled across all horizon observations
+weekly,EXCLUDE_TRAILING_ZERO_PERIODS,bias,0.2741934756256142,0.2741934756256142,True,0.27419347562561425,0.46803333299900557,pooled observation-level metric
+weekly,EXCLUDE_TRAILING_ZERO_PERIODS,forecast_total,1530.096746835231,1530.096746835231,True,16.277624966332244,38.25241867088077,pooled observation-level metric
+weekly,EXCLUDE_TRAILING_ZERO_PERIODS,actual_total,1427.0,1427.0,True,15.180851063829786,35.675,pooled observation-level metric
+weekly,EXCLUDE_TRAILING_ZERO_PERIODS,zero_forecast_rate,0.0,0.0,True,0.0,0.0,pooled observation-level metric
+weekly,EXCLUDE_TRAILING_ZERO_PERIODS,actual_zero_rate,0.151595744680851,0.15159574468085107,True,0.15159574468085107,0.15260416666666665,pooled observation-level metric
+weekly,EXCLUDE_TRAILING_ZERO_PERIODS,all_zero_horizon_rate,0.0425531914893617,0.0425531914893617,True,0.0425531914893617,0.04375,unweighted mean over successful origin horizons
+weekly,EXCLUDE_TRAILING_ZERO_PERIODS,forecast_all_zero_horizon_rate,0.0,0.0,True,0.0,0.0,unweighted mean over successful origin horizons
