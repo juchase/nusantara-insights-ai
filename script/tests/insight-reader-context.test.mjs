@@ -167,12 +167,12 @@ test("GET route scopes rows, applies explicit filters, and returns context choic
   const route = await readFile(new URL("../../app/api/insights/[productId]/route.ts", import.meta.url), "utf8");
   assert.match(route, /parseInsightReaderContext\(request\.nextUrl\.searchParams\)/);
   assert.ok(route.includes('product: { userId: session.user.id, dataset: { type: "SALES", ownerUserId: session.user.id } }'));
-  assert.ok(route.includes("isActive: true,\n        isStale: false"));
+  assert.match(route, /isActive:\s*true,\s*isStale:\s*false/);
   assert.ok(route.includes("ownerUserId: session.user.id"));
   assert.ok(route.includes("salesProductId: productId"));
   assert.ok(route.includes('status: "VALIDATED"'));
-  assert.ok(route.includes('reviewDataset: { ownerUserId: session.user.id, type: "REVIEW", status: "PROCESSED" }'));
-  assert.ok(route.includes('salesDataset: { ownerUserId: session.user.id, type: "SALES", status: "PROCESSED" }'));
+  assert.ok(route.includes('reviewDataset: { ownerUserId: session.user.id, type: "REVIEW", OR: [{ status: "PROCESSED" }, { status: "PARTIAL", rowsAccepted: { gt: 0 } }] }'));
+  assert.ok(route.includes('salesDataset: { ownerUserId: session.user.id, type: "SALES", OR: [{ status: "PROCESSED" }, { status: "PARTIAL", rowsAccepted: { gt: 0 } }] }'));
   assert.match(route, /\.\.\.buildInsightReaderWhere\(readerContext\)/);
   assert.ok(route.includes('code: "CONTEXT_REQUIRED"'));
   assert.ok(route.includes("contexts: resolution.contexts"));

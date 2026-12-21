@@ -6,6 +6,7 @@ import {
   buildInsightDiscoveryUrl,
   buildInsightReadUrl,
   getInsightContextKey,
+  getInsightContextStorageKey,
   insightContextLabel,
   insightResponseMatchesContext,
   resolveDashboardInsightContext,
@@ -55,6 +56,38 @@ test("multiple contexts require a user choice and never use array order", () => 
   assert.equal(first.kind, "required");
   assert.equal(reversed.kind, "required");
   assert.deepEqual(first.contexts, reversed.contexts);
+});
+
+test("stored reader selection is isolated by Product ID and safely round-trips", async () => {
+  assert.equal(
+    getInsightContextStorageKey("product-1"),
+    "nusantara-insight:selected-context:product-1",
+  );
+  assert.equal(getInsightContextStorageKey(""), null);
+  assert.equal(getInsightContextStorageKey(null), null);
+
+  const previousWindow = globalThis.window;
+  const values = new Map();
+  globalThis.window = {
+    localStorage: {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+      removeItem: (key) => values.delete(key),
+    },
+  };
+  try {
+    const { getStoredInsightContextKey, setStoredInsightContextKey } = await import(
+      "../../lib/dashboard-insight-context.mjs"
+    );
+    setStoredInsightContextKey("product-1", "context-key");
+    assert.equal(getStoredInsightContextKey("product-1"), "context-key");
+    assert.equal(getStoredInsightContextKey("product-2"), null);
+    setStoredInsightContextKey("product-1", null);
+    assert.equal(getStoredInsightContextKey("product-1"), null);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
 });
 
 test("selected context key resolves the user's explicit choice", () => {
@@ -173,6 +206,9 @@ test("Dashboard and Insight page do not choose Product insights by array index",
     /setReaderRequestVersion\(\(version\) => version \+ 1\)/,
   );
   assert.match(insightPage, /setSelectedContextKey\(contextKey \?\? ""\)/);
+  assert.match(insightPage, /getStoredInsightContextKey\(initialProduct\.id\)/);
+  assert.match(insightPage, /setStoredInsightContextKey\(selectedProduct, event\.target\.value\)/);
+  assert.match(insightPage, /generationId: existing\.generationId \?\? context\.generationId/);
   assert.doesNotMatch(insightPage, /fetchInsightFromDB\(productId\)\s*;/);
 });
 

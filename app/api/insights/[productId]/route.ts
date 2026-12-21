@@ -20,6 +20,26 @@ import {
   selectAvailableInsightContext,
 } from "@/lib/insight-reader-context.mjs";
 
+type InsightUpstreamDiagnostic = {
+  code: "INSIGHT_INTERNAL_ERROR";
+  errorId: string;
+};
+
+function getInsightUpstreamDiagnostic(detail: unknown): InsightUpstreamDiagnostic | null {
+  if (!detail || typeof detail !== "object" || Array.isArray(detail)) return null;
+  const upstreamDetail = detail as Record<string, unknown>;
+  const errorId = upstreamDetail.error_id;
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (
+    upstreamDetail.code !== "INSIGHT_INTERNAL_ERROR" ||
+    typeof errorId !== "string" ||
+    !uuidPattern.test(errorId)
+  ) {
+    return null;
+  }
+  return { code: "INSIGHT_INTERNAL_ERROR", errorId };
+}
+
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ productId: string }> },
@@ -417,25 +437,33 @@ export async function POST(
     const response = requestResult.response;
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
-      console.error("Insight service rejected request", { status: response.status });
-        const upstreamCode =
-          typeof payload?.detail === "object" && payload.detail !== null && "code" in payload.detail
-            ? payload.detail.code
-            : undefined;
-        const mappingErrors: Record<string, { status: number; error: string }> = {
-          AMBIGUOUS_MAPPING: { status: 409, error: "Pilih ProductMapping untuk konteks Insight ini." },
-          MAPPING_NOT_FOUND: { status: 404, error: "ProductMapping tidak ditemukan untuk produk ini." },
-          MAPPING_NOT_VALID: { status: 409, error: "ProductMapping sudah tidak valid. Muat ulang daftar mapping." },
-          MAPPING_CONTEXT_REQUIRED: { status: 400, error: "Pilih ProductMapping untuk MAPPED_COMBINED." },
-        };
-        if (typeof upstreamCode === "string" && mappingErrors[upstreamCode]) {
-          const mappedError = mappingErrors[upstreamCode];
-          return NextResponse.json({ error: mappedError.error, category: upstreamCode }, { status: mappedError.status });
-        }
-        if (response.status === 404) {
-          return NextResponse.json({ error: "Produk atau ProductMapping tidak ditemukan", category: "NOT_FOUND" }, { status: 404 });
-        }
-      return NextResponse.json({ error: "Gagal membuat Insight", category: response.status === 401 || response.status === 403 ? "authentication_rejected" : "upstream_http_error" }, {
+      const upstreamCode =
+        typeof payload?.detail === "object" && payload.detail !== null && "code" in payload.detail
+          ? payload.detail.code
+          : undefined;
+      const diagnostic = getInsightUpstreamDiagnostic(payload?.detail);
+      console.error("Insight service rejected request", {
+        status: response.status,
+        ...(diagnostic ? { errorId: diagnostic.errorId } : {}),
+      });
+      const mappingErrors: Record<string, { status: number; error: string }> = {
+        AMBIGUOUS_MAPPING: { status: 409, error: "Pilih ProductMapping untuk konteks Insight ini." },
+        MAPPING_NOT_FOUND: { status: 404, error: "ProductMapping tidak ditemukan untuk produk ini." },
+        MAPPING_NOT_VALID: { status: 409, error: "ProductMapping sudah tidak valid. Muat ulang daftar mapping." },
+        MAPPING_CONTEXT_REQUIRED: { status: 400, error: "Pilih ProductMapping untuk MAPPED_COMBINED." },
+      };
+      if (typeof upstreamCode === "string" && mappingErrors[upstreamCode]) {
+        const mappedError = mappingErrors[upstreamCode];
+        return NextResponse.json({ error: mappedError.error, category: upstreamCode }, { status: mappedError.status });
+      }
+      if (response.status === 404) {
+        return NextResponse.json({ error: "Produk atau ProductMapping tidak ditemukan", category: "NOT_FOUND" }, { status: 404 });
+      }
+      return NextResponse.json({
+        error: "Gagal membuat Insight",
+        category: response.status === 401 || response.status === 403 ? "authentication_rejected" : "upstream_http_error",
+        ...(diagnostic ? { diagnostic } : {}),
+      }, {
         status: response.status === 409 ? 409 : response.status === 422 ? 422 : 502,
       });
     }

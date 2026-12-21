@@ -84,11 +84,18 @@ test("generation label treats synthetic options as new and persisted rows as exi
   assert.equal(hasPersistedInsightContext("product-1", [{ ...target, generationId: "insight-1", frequency: "W" }], target), false);
 });
 
-test("both Dashboard entry points label generation based on persisted context identity", async () => {
-  for (const file of ["../../app/dashboard/page.tsx", "../../app/dashboard/insight/page.tsx"]) {
-    const page = await readFile(new URL(file, import.meta.url), "utf8");
-    assert.match(page, /hasPersistedInsightContext\(/);
-    assert.match(page, /const generateButtonLabel = hasExistingGenerationContext \? "Generate Ulang" : "Generate Insight"/);
-    assert.match(page, /generating \? "Memproses\.\.\." : generateButtonLabel/);
-  }
+test("Dashboard overview lazily generates a selected synthetic context", async () => {
+  const page = await readFile(new URL("../../app/dashboard/page.tsx", import.meta.url), "utf8");
+  assert.match(page, /if \(!selectedContext\.generationId\)/);
+  assert.match(page, /method: "POST"/);
+  assert.match(page, /frequency: selectedContext\.frequency/);
+  assert.match(page, /scope: selectedContext\.scope/);
+  assert.match(page, /setProducts\(refreshedProducts\)/);
+});
+
+test("dedicated Insight page labels generation based on persisted context identity", async () => {
+  const page = await readFile(new URL("../../app/dashboard/insight/page.tsx", import.meta.url), "utf8");
+  assert.match(page, /hasPersistedInsightContext\(/);
+  assert.match(page, /const generateButtonLabel = hasExistingGenerationContext \? "Generate Ulang" : "Generate Insight"/);
+  assert.match(page, /generating \? "Memproses\.\.\." : generateButtonLabel/);
 });

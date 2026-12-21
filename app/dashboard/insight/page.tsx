@@ -15,10 +15,12 @@ import {
   buildInsightDiscoveryUrl,
   buildInsightReadUrl,
   getInsightContextKey,
+  getStoredInsightContextKey,
   hasPersistedInsightContext,
   insightContextLabel,
   insightResponseMatchesContext,
   resolveDashboardInsightContext,
+  setStoredInsightContextKey,
 } from "@/lib/dashboard-insight-context.mjs";
 
 type ProductContext = {
@@ -110,9 +112,28 @@ export default function InsightPage() {
       });
       const payload = await response.json().catch(() => null);
       if (response.status === 409 && payload?.code === "CONTEXT_REQUIRED") {
-        setProducts((current) => current.map((product) => product.id === productId
-          ? { ...product, contexts: payload.contexts ?? [] }
-          : product));
+        setProducts((current) => current.map((product) => {
+          if (product.id !== productId) return product;
+          const existingContexts = product.contexts ?? [];
+          const discoveredContexts = Array.isArray(payload.contexts) ? payload.contexts : [];
+          const mergedContexts = discoveredContexts.map((context: ProductContext) => {
+            const key = getInsightContextKey(productId, context);
+            const existing = existingContexts.find((item) =>
+              getInsightContextKey(productId, item) === key
+            );
+            return existing
+              ? { ...existing, ...context, generationId: existing.generationId ?? context.generationId }
+              : context;
+          });
+          // Keep synthetic generation options; the discovery endpoint returns persisted rows only.
+          const syntheticContexts = existingContexts.filter((context) => !context.generationId);
+          for (const context of syntheticContexts) {
+            if (!mergedContexts.some((item) =>
+              getInsightContextKey(productId, item) === getInsightContextKey(productId, context)
+            )) mergedContexts.push(context);
+          }
+          return { ...product, contexts: mergedContexts };
+        }));
         setSelectedContextKey("");
         setReaderError("Pilih salah satu konteks Insight yang tersedia.");
         return;
@@ -240,6 +261,7 @@ export default function InsightPage() {
           };
         }));
         setSelectedContextKey(contextKey ?? "");
+        setStoredInsightContextKey(productId, contextKey ?? null);
         setReaderError("");
         setReaderRequestVersion((version) => version + 1);
       } catch (error) {
@@ -279,7 +301,18 @@ export default function InsightPage() {
         const savedProductId = getSelectedProductId();
         const initialProduct = salesProducts.find((product) => product.id === savedProductId) ?? salesProducts[0];
         setSelectedProduct(initialProduct?.id ?? "");
-        if (initialProduct) setSelectedProductId(initialProduct.id);
+        if (initialProduct) {
+          setSelectedProductId(initialProduct.id);
+          const storedContextKey = getStoredInsightContextKey(initialProduct.id);
+          const storedContextExists = Boolean(storedContextKey &&
+            (initialProduct.contexts ?? []).some((context) =>
+              getInsightContextKey(initialProduct.id, context) === storedContextKey
+            ));
+          setSelectedContextKey(storedContextExists ? storedContextKey! : "");
+          if (storedContextKey && !storedContextExists) {
+            setStoredInsightContextKey(initialProduct.id, null);
+          }
+        }
         await loadValidatedMappings();
       } catch (error) {
         setProducts([]);
@@ -433,6 +466,7 @@ export default function InsightPage() {
                 );
                 if (!choice) return;
                 setSelectedContextKey(event.target.value);
+                setStoredInsightContextKey(selectedProduct, event.target.value);
                 setSelectedFrequency(choice.frequency ?? choice.freq ?? "D");
                 setGenerationScope(choice.scope as "SALES_ONLY" | "MAPPED_COMBINED");
                 setSelectedMappingId(choice.productMappingId ?? "");
@@ -583,7 +617,16 @@ export default function InsightPage() {
         selectedProduct={selectedProduct}
         onProductChange={(productId) => {
           setSelectedProduct(productId);
-          setSelectedContextKey("");
+          const storedContextKey = getStoredInsightContextKey(productId);
+          const product = products.find((item) => item.id === productId);
+          const storedContextExists = Boolean(storedContextKey &&
+            (product?.contexts ?? []).some((context) =>
+              getInsightContextKey(productId, context) === storedContextKey
+            ));
+          setSelectedContextKey(storedContextExists ? storedContextKey! : "");
+          if (storedContextKey && !storedContextExists) {
+            setStoredInsightContextKey(productId, null);
+          }
           setReaderError("");
           setGenerationError("");
         }}
