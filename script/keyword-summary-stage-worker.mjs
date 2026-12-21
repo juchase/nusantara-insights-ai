@@ -52,12 +52,40 @@ async function main() {
       signal,
     });
 
-  const requestForecast = async ({ productId, frequency, signal }) =>
+  const requestForecast = async ({
+    stageId,
+    uploadRunId,
+    datasetId,
+    ownerUserId,
+    productId,
+    frequency,
+    inputFingerprint,
+    retryCycle,
+    attemptNumber,
+    workerToken,
+    signal,
+  }) =>
     requestInternalService({
       serviceUrl: aiServiceBaseUrl,
       secret: internalApiSecret,
       path: `/forecast/v2/${encodeURIComponent(productId)}?frequency=${frequency}`,
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        stage_context: {
+          stage_id: stageId,
+          upload_run_id: uploadRunId,
+          dataset_id: datasetId,
+          owner_user_id: ownerUserId,
+          product_id: productId,
+          frequency,
+          input_fingerprint: inputFingerprint,
+          processor_version: "sales-downstream-v1",
+          retry_cycle: retryCycle,
+          attempt_number: attemptNumber,
+          worker_token: workerToken,
+        },
+      }),
       timeoutMs: 120000,
       signal,
     });

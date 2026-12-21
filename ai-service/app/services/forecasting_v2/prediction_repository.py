@@ -249,6 +249,7 @@ def save_predictions(
     frequency: str,
     upper_bounds=None,
     lower_bounds=None,
+    provenance=None,
 ) -> int:
     """
     Mengganti prediksi sebelumnya berdasarkan product dan frequency.
@@ -265,6 +266,17 @@ def save_predictions(
 
     if frequency not in {"D", "W"}:
         raise ValueError("Frequency harus D atau W.")
+
+    if provenance is not None:
+        required_provenance = (
+            "forecast_generation_id",
+            "forecast_stage_id",
+            "forecast_input_fingerprint",
+            "successful_attempt_id",
+        )
+        if any(not isinstance(provenance.get(key), str) or not provenance[key].strip()
+               for key in required_provenance):
+            raise ValueError("Forecast provenance harus lengkap atau seluruhnya NULL.")
 
     values = np.asarray(forecast_values, dtype=float)
 
@@ -315,6 +327,10 @@ def save_predictions(
             "pred_lower": float(lower[index]) if lower is not None else None,
             "model_version": model_version,
             "frequency": frequency,
+            "forecast_generation_id": provenance.get("forecast_generation_id") if provenance else None,
+            "forecast_stage_id": provenance.get("forecast_stage_id") if provenance else None,
+            "forecast_input_fingerprint": provenance.get("forecast_input_fingerprint") if provenance else None,
+            "successful_attempt_id": provenance.get("successful_attempt_id") if provenance else None,
         })
 
     # 4. Hapus prediksi lama hanya untuk frequency yang sama
@@ -342,7 +358,11 @@ def save_predictions(
                 "lowerBound",
                 "createdAt",
                 "modelVersion",
-                "freq"
+                "freq",
+                "forecastGenerationId",
+                "forecastStageId",
+                "forecastInputFingerprint",
+                "successfulAttemptId"
             )
             VALUES (
                 :id,
@@ -353,7 +373,11 @@ def save_predictions(
                 :pred_lower,
                 NOW(),
                 :model_version,
-                CAST(:frequency AS "ForecastFrequency")
+                CAST(:frequency AS "ForecastFrequency"),
+                :forecast_generation_id,
+                :forecast_stage_id,
+                :forecast_input_fingerprint,
+                :successful_attempt_id
             )
         """),
         records,

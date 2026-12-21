@@ -7,10 +7,14 @@ from app.utils.db import SessionLocal
 from app.services.forecasting_v2.adaptive_selection.selection_service import resolve_selection
 from app.services.forecasting_v2.adaptive_selection.shadow_evaluation import run_shadow_evaluation
 from app.services.forecasting_v2.confidence import calculate_forecast_confidence
-from app.services.forecasting_v2.forecast_engine import generate_forecast
+from app.services.forecasting_v2.forecast_engine import HORIZONS, generate_forecast
 from app.services.forecasting_v2.prediction_repository import aggregate_weekly_history, build_forecast_dates, get_daily_sales_history, save_predictions
 from app.services.forecasting_v2.selection_policy import datetime_to_iso
 from app.services.forecasting_v2.prediction_lock import acquire_prediction_generation_locks
+from app.services.forecasting_v2.generation_producer import (
+    ForecastStageContext,
+    create_or_reuse_forecast_generation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,11 +38,14 @@ def _calculate_growth(history_values, forecast_values):
     growth = 0.0 if baseline <= 0 and forecast_average <= 0 else 100.0 if baseline <= 0 else ((forecast_average - baseline) / baseline) * 100.0
     return round(float(growth), 2), "meningkat" if growth > 1 else "menurun" if growth < -1 else "stabil"
 
-def run_forecast_v2(product_id: str, frequency: str) -> dict:
+def run_forecast_v2(product_id: str, frequency: str, stage_context_payload: dict | None = None) -> dict:
     if not product_id or not product_id.strip(): raise ValueError("product_id tidak boleh kosong.")
     if frequency not in {"D", "W"}: raise ValueError(f"Frequency tidak didukung: {frequency}")
     db = SessionLocal()
     try:
+        stage_context = ForecastStageContext.from_payload(stage_context_payload)
+        if stage_context and (stage_context.product_id != product_id or stage_context.frequency != frequency):
+            raise ValueError("FORECAST_STAGE_PRODUCT_FREQUENCY_MISMATCH")
         acquire_prediction_generation_locks(db, product_id, (frequency,))
         sales_product = db.execute(
             text('''
@@ -71,7 +78,20 @@ def run_forecast_v2(product_id: str, frequency: str) -> dict:
         result = generate_forecast(product_id, frequency, values, resolution.selection, resolution.strategy, resolution.fallback_required, resolution.evaluation_status)
         forecast_dates = build_forecast_dates(history["ds"].iloc[-1], frequency, len(result.forecast))
         model_version = f"forecasting_v2:{frequency}:{result.model_used}"
-        total_inserted = save_predictions(db, product_id, forecast_dates, result.forecast, model_version, frequency)
+        provenance = None
+        if stage_context:
+            provenance = create_or_reuse_forecast_generation(
+                db,
+                context=stage_context,
+                resolution=resolution,
+                result=result,
+                horizon=HORIZONS[frequency],
+                training_window=len(values),
+            )
+        total_inserted = save_predictions(
+            db, product_id, forecast_dates, result.forecast, model_version, frequency,
+            provenance=provenance,
+        )
         confidence = calculate_forecast_confidence(result.validation_wape, result.n_predictions, result.fallback_used, result.evaluation_status)
         growth, growth_display = _calculate_growth(values, result.forecast)
         db.commit()
@@ -101,6 +121,8 @@ def run_forecast_v2(product_id: str, frequency: str) -> dict:
             "evaluated_at": datetime_to_iso(resolution.evaluated_at),
             "decision_recorded_at": datetime_to_iso(resolution.decision_recorded_at),
             "data_points": len(history), "totalInserted": total_inserted,
+            "forecast_generation_id": provenance["forecast_generation_id"] if provenance else None,
+            "forecast_provenance": "forecast_generation" if provenance else "manual_legacy",
             "validation": {"mae": result.validation_mae, "rmse": result.validation_rmse, "wape": result.validation_wape, "n_predictions": result.n_predictions},
             "confidence": confidence.to_dict(), "growth": growth, "growth_display": growth_display,
             "forecast": [{"date": date.isoformat(), "predicted_sales": value} for date, value in zip(forecast_dates, forecast_values)],

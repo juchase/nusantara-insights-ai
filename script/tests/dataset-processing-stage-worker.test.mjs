@@ -189,7 +189,7 @@ test("manual retry cycles use their durable requester snapshot for the first att
     });
     const claim = await claimDatasetProcessingStage(p);
     const attempt = p.calls.find((x) => x.op === "attempt.create").args.data;
-    const claimSql = p.calls.find((call) => call.op === "query" && call.sql.includes("FOR UPDATE SKIP LOCKED"));
+    const claimSql = p.calls.find((call) => call.op === "query" && call.sql.includes("SKIP LOCKED"));
     assert.equal(claim.retryCycle, retryCycle);
     assert.doesNotMatch(claimSql.sql, /"retryCycle"\s*=\s*1/);
     assert.equal(attempt.retryCycle, retryCycle);
@@ -226,7 +226,7 @@ test("claim can be fenced to a stage type and exact stage id", async () => {
   const p = fakePrisma();
   await claimDatasetProcessingStage(p, { stageType: "KEYWORD_SUMMARY", stageId: "s1" });
   const pendingQuery = p.calls.find((call) => call.op === "query" && call.sql.includes("PENDING")
-    && call.sql.includes("FOR UPDATE SKIP LOCKED"));
+    && call.sql.includes("SKIP LOCKED"));
   assert.match(pendingQuery.sql, /"stageType" = \?/);
   assert.match(pendingQuery.sql, /"id" = \?/);
   assert.deepEqual(pendingQuery.values.slice(0, 3), ["KEYWORD_SUMMARY", "KEYWORD_SUMMARY", "s1"]);
@@ -296,7 +296,7 @@ test("expired lease on the fourth manual-cycle attempt is terminal without creat
   const p = processingFixture({ retryCycle: 2, attemptCount: 4, token: "cycle-2-fourth-token",
     leaseExpiresAt: new Date("2026-12-04T23:59:00.000Z") });
   const result = await recoverExpiredDatasetProcessingStages(p);
-  const recoverySql = p.calls.find((call) => call.op === "query" && call.sql.includes("FOR UPDATE SKIP LOCKED"));
+  const recoverySql = p.calls.find((call) => call.op === "query" && call.sql.includes("SKIP LOCKED"));
   assert.doesNotMatch(recoverySql.sql, /"retryCycle"\s*=\s*1/);
   assert.equal(result.recovered[0].terminal, true);
   assert.equal(p.state.stages[0].status, "FAILED");
