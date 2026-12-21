@@ -26,7 +26,7 @@ export function buildProductInsightContexts(
   ownerUserId: string,
 ): ProductInsightContext[];
 
-export function addWeeklyGenerationOptions(
+export function addSalesInsightGenerationOptions(
   contexts: ProductInsightContext[],
   options?: { hasSales?: boolean },
 ): ProductInsightContext[];

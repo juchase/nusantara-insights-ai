@@ -176,7 +176,8 @@ export default function DashboardPage() {
   const [selectedContextKey, setSelectedContextKey] = useState("");
   const [insightError, setInsightError] = useState("");
   const [forecastRefreshKey, setForecastRefreshKey] = useState(0);
-  const [, setLoadedInsightContextKey] = useState("");
+  const [loadedInsightContextKey, setLoadedInsightContextKey] = useState("");
+  const [loadedForecastContextKey, setLoadedForecastContextKey] = useState("");
 
   const [, setAnalyticsLoading] = useState(true);
   const [forecastLoading, setForecastLoading] = useState(true);
@@ -194,6 +195,8 @@ export default function DashboardPage() {
     totalProducts: 0,
   });
   const [complaints, setComplaints] = useState<[string, number][]>([]);
+  const [loadedComplaintsProductId, setLoadedComplaintsProductId] =
+    useState("");
   const [confidenceContext, setConfidenceContext] = useState<{
     label: string;
     message: string;
@@ -228,6 +231,40 @@ export default function DashboardPage() {
     selectedContext?.scope === "MAPPED_COMBINED"
       ? (selectedContext.provenance?.reviewProductId ?? null)
       : null;
+  const insightIsCurrent = Boolean(
+    effectiveContextKey && loadedInsightContextKey === effectiveContextKey,
+  );
+  const visibleInsight = insightIsCurrent ? insight : null;
+  const insightDisplayLoading = Boolean(
+    selectedProduct && selectedContext && (insightLoading || !insightIsCurrent),
+  );
+  const forecastFrequency = selectedContext?.frequency ?? "D";
+  const forecastContextKey = JSON.stringify([
+    selectedProduct,
+    forecastFrequency,
+    forecastRefreshKey,
+  ]);
+  const forecastIsCurrent = Boolean(
+    selectedProduct && loadedForecastContextKey === forecastContextKey,
+  );
+  const visibleForecastData = forecastIsCurrent ? forecastData : [];
+  const forecastDisplayLoading = Boolean(
+    selectedProduct && (forecastLoading || !forecastIsCurrent),
+  );
+  const visibleForecastSummary = insightIsCurrent ? forecastSummary : null;
+  const visibleGrowth = insightIsCurrent ? growth : 0;
+  const visibleConfidence = forecastIsCurrent ? confidence : null;
+  const visibleConfidenceContext = forecastIsCurrent ? confidenceContext : null;
+  const visibleValidation = forecastIsCurrent ? validation : null;
+  const visibleFallbackUsed = forecastIsCurrent && fallbackUsed;
+  const visibleModelUsed = forecastIsCurrent ? modelUsed : "";
+  const complaintsIsCurrent = Boolean(
+    reviewProductId && loadedComplaintsProductId === reviewProductId,
+  );
+  const visibleComplaints = complaintsIsCurrent ? complaints : [];
+  const complaintsDisplayLoading = Boolean(
+    reviewProductId && (complaintsLoading || !complaintsIsCurrent),
+  );
 
   // ── AUTH CHECK ─────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -380,20 +417,17 @@ export default function DashboardPage() {
         setGrowth(0);
         setLoadedInsightContextKey("");
 
-        // Synthetic weekly options are generated lazily. The API first creates
-        // a W forecast, then persists the matching W Insight. Refresh products
-        // afterward so the option becomes a persisted context, not a placeholder.
-        if (
-          selectedContext.frequency === "W" &&
-          !selectedContext.generationId
-        ) {
+        // Synthetic generation options are created lazily for the explicitly
+        // selected frequency/scope. Refresh products afterward so the option
+        // becomes a persisted context, not a placeholder.
+        if (!selectedContext.generationId) {
           const generationResponse = await fetch(
             `/api/insights/${encodeURIComponent(selectedProduct)}`,
             {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                frequency: "W",
+                frequency: selectedContext.frequency,
                 scope: selectedContext.scope,
                 ...(selectedContext.productMappingId
                   ? { productMappingId: selectedContext.productMappingId }
@@ -406,7 +440,7 @@ export default function DashboardPage() {
           if (!generationResponse.ok) {
             setInsightError(
               generationPayload?.error ||
-                "Insight mingguan tidak dapat dibuat.",
+                `Insight ${selectedContext.frequency === "D" ? "harian" : "mingguan"} tidak dapat dibuat.`,
             );
             return;
           }
@@ -516,6 +550,7 @@ export default function DashboardPage() {
     if (!session) return;
 
     if (!selectedProduct) {
+      setLoadedForecastContextKey(forecastContextKey);
       setForecastData([]);
       setForecastDataThroughDate(null);
       setConfidence(null);
@@ -616,19 +651,29 @@ export default function DashboardPage() {
           setModelUsed("");
         }
       } finally {
-        if (!controller.signal.aborted) setForecastLoading(false);
+        if (!controller.signal.aborted) {
+          setLoadedForecastContextKey(forecastContextKey);
+          setForecastLoading(false);
+        }
       }
     };
 
     loadForecast();
     return () => controller.abort();
-  }, [selectedProduct, session, selectedContext?.frequency, forecastRefreshKey]);
+  }, [
+    selectedProduct,
+    session,
+    selectedContext?.frequency,
+    forecastRefreshKey,
+    forecastContextKey,
+  ]);
 
   // ── COMPLAINTS ────────────────────────────────────────────────────────────
   useEffect(() => {
     if (!session) return;
 
     if (!reviewProductId) {
+      setLoadedComplaintsProductId("");
       setComplaints([]);
       setComplaintsLoading(false);
       return;
@@ -649,7 +694,10 @@ export default function DashboardPage() {
 
         setComplaints(complaintsData.topKeywords || []);
       } finally {
-        if (!cancelled) setComplaintsLoading(false);
+        if (!cancelled) {
+          setLoadedComplaintsProductId(reviewProductId);
+          setComplaintsLoading(false);
+        }
       }
     };
 
@@ -661,7 +709,7 @@ export default function DashboardPage() {
   }, [reviewProductId, session]);
 
   // ── FORECAST DATA FRESHNESS ──────────────────────────────────────────────
-  const actualDates = forecastData
+  const actualDates = visibleForecastData
     .filter((point) => point.actual != null && Number.isFinite(point.actual))
     .map((point) => point.date)
     .filter((date) => !Number.isNaN(Date.parse(date)))
@@ -699,7 +747,7 @@ export default function DashboardPage() {
   return (
     <div className="mx-auto max-w-300 space-y-4 pb-8 sm:space-y-5 lg:space-y-6 lg:pb-10 bg-background text-foreground">
       <InsightCard
-        insight={insight}
+        insight={visibleInsight}
         products={salesProducts}
         selectedProduct={selectedProduct}
         onProductChange={(productId) => {
@@ -709,7 +757,7 @@ export default function DashboardPage() {
           setSelectedContextKey(preferred ? getInsightContextKey(productId, preferred) ?? "" : "");
           setInsightError("");
         }}
-        loading={!productsLoaded || insightLoading}
+        loading={!productsLoaded || insightDisplayLoading}
         reviewAvailable={selectableContexts.some(
           (context) => context.scope === "MAPPED_COMBINED",
         )}
@@ -791,11 +839,11 @@ export default function DashboardPage() {
       <ProductRanking />
 
       <InsightPanel
-        insight={insight}
+        insight={visibleInsight}
         totalReviews={stats.totalReviews}
         avgRating={stats.avgRating}
         totalProducts={stats.totalProducts}
-        loading={insightLoading}
+        loading={insightDisplayLoading}
         showInsightCta
       />
 
@@ -816,50 +864,59 @@ export default function DashboardPage() {
         <div className="grid grid-cols-1 gap-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 overflow-hidden">
             <SentimentDistribution
-              positive={Math.round(insight?.metrics?.positive_percentage ?? 0)}
-              neutral={Math.round(insight?.metrics?.neutral_percentage ?? 0)}
-              negative={Math.round(insight?.metrics?.negative_percentage ?? 0)}
-              loading={insightLoading}
-              available={insight?.sentiment_available}
+              positive={Math.round(
+                visibleInsight?.metrics?.positive_percentage ?? 0,
+              )}
+              neutral={Math.round(
+                visibleInsight?.metrics?.neutral_percentage ?? 0,
+              )}
+              negative={Math.round(
+                visibleInsight?.metrics?.negative_percentage ?? 0,
+              )}
+              loading={insightDisplayLoading}
+              available={visibleInsight?.sentiment_available}
             />
             <SentimentTrendCard
-              data={insight?.sentiment_trend}
-              loading={insightLoading}
+              data={visibleInsight?.sentiment_trend}
+              loading={insightDisplayLoading}
             />
           </div>
         </div>
 
-        {selectedProduct && !forecastLoading && (
+        {selectedProduct && !forecastDisplayLoading && (
           <p className="text-xs text-muted">
             Transaksi terakhir: {lastActualDate ?? "Belum tersedia"} · Data tersedia sampai: {forecastDataThroughDate ?? "Belum ditentukan"}
           </p>
         )}
         <ForecastChart
-          data={forecastData}
-          growth={growth}
-          confidence={confidence}
-          confidenceContext={confidenceContext}
-          validation={validation}
-          fallbackUsed={fallbackUsed}
-          modelUsed={modelUsed}
-          forecastSummary={forecastSummary}
+          data={visibleForecastData}
+          growth={visibleGrowth}
+          confidence={visibleConfidence}
+          confidenceContext={visibleConfidenceContext}
+          validation={visibleValidation}
+          fallbackUsed={visibleFallbackUsed}
+          modelUsed={visibleModelUsed}
+          forecastSummary={visibleForecastSummary}
           freq={freq}
-          loading={forecastLoading}
+          loading={forecastDisplayLoading}
           salesDatasetConnected={selectedProductData?.datasetType === "SALES"}
         />
       </div>
 
       {/* ROW B: Sales + Forecast Chart */}
       <SalesChart
-        data={forecastData}
-        modelUsed={modelUsed}
-        loading={forecastLoading}
+        data={visibleForecastData}
+        modelUsed={visibleModelUsed}
+        loading={forecastDisplayLoading}
       />
 
       {/* ROW C: Complaints + Risk Overview */}
       <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
-        <ComplaintsCard data={complaints} loading={complaintsLoading} />
-        <RiskOverview insight={insight} loading={insightLoading} />
+        <ComplaintsCard
+          data={visibleComplaints}
+          loading={complaintsDisplayLoading}
+        />
+        <RiskOverview insight={visibleInsight} loading={insightDisplayLoading} />
       </div>
     </div>
   );

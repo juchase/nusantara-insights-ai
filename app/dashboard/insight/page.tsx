@@ -15,6 +15,7 @@ import {
   buildInsightDiscoveryUrl,
   buildInsightReadUrl,
   getInsightContextKey,
+  hasPersistedInsightContext,
   insightContextLabel,
   insightResponseMatchesContext,
   resolveDashboardInsightContext,
@@ -24,6 +25,7 @@ type ProductContext = {
   frequency?: "D" | "W" | null;
   freq?: "D" | "W" | null;
   scope: string;
+  generationId?: string | null;
   productMappingId?: string | null;
   provenance?: { reviewDatasetId?: string | null; reviewProductId?: string | null } | null;
 };
@@ -215,17 +217,27 @@ export default function InsightPage() {
           };
           throw new Error(messages[payload?.category] || payload?.error || "Gagal membuat Insight");
         }
+        if (typeof payload?.id !== "string" || !payload.id) {
+          throw new Error("Insight berhasil diproses tetapi ID hasil tersimpan tidak tersedia.");
+        }
         const readerContext = {
           frequency: selectedFrequency,
           scope,
           productMappingId: productMappingId ?? null,
+          generationId: payload.id,
         };
         const contextKey = getInsightContextKey(productId, readerContext);
         setProducts((current) => current.map((product) => {
           if (product.id !== productId) return product;
           const contexts = product.contexts ?? [];
-          const exists = contexts.some((context) => getInsightContextKey(productId, context) === contextKey);
-          return exists ? product : { ...product, contexts: [...contexts, readerContext] };
+          const matchingIndex = contexts.findIndex((context) => getInsightContextKey(productId, context) === contextKey);
+          if (matchingIndex === -1) return { ...product, contexts: [...contexts, readerContext] };
+          return {
+            ...product,
+            contexts: contexts.map((context, index) => index === matchingIndex
+              ? { ...context, ...readerContext }
+              : context),
+          };
         }));
         setSelectedContextKey(contextKey ?? "");
         setReaderError("");
@@ -284,6 +296,15 @@ export default function InsightPage() {
   const selectedReviewProductId = selectedMappings.length === 1
     ? selectedMappings[0].reviewProduct.id
     : selectedMappings.find((mapping) => mapping.id === selectedMappingId)?.reviewProduct.id ?? null;
+  const generationMappingId = generationScope === "MAPPED_COMBINED"
+    ? selectedMappingId || (selectedMappings.length === 1 ? selectedMappings[0].id : null)
+    : null;
+  const hasExistingGenerationContext = hasPersistedInsightContext(selectedProduct, productContexts, {
+    frequency: selectedFrequency,
+    scope: generationScope,
+    productMappingId: generationMappingId,
+  });
+  const generateButtonLabel = hasExistingGenerationContext ? "Generate Ulang" : "Generate Insight";
 
   useEffect(() => {
     let active = true;
@@ -386,7 +407,7 @@ export default function InsightPage() {
           }`}
         >
           <RefreshCw size={14} className={generating ? "animate-spin" : ""} />
-          {generating ? "Memproses..." : "Generate Ulang"}
+          {generating ? "Memproses..." : generateButtonLabel}
         </button>
       </div>
 

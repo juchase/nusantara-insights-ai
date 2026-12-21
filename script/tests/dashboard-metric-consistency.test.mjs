@@ -156,7 +156,7 @@ test("snapshot sentiment and live review analytics remain separate sources", () 
   const dashboard = read("../../app/dashboard/page.tsx");
   assert.match(
     dashboard,
-    /positive=\{Math\.round\(insight\?\.metrics\?\.positive_percentage \?\? 0\)\}/,
+    /positive=\{Math\.round\(\s*visibleInsight\?\.metrics\?\.positive_percentage \?\? 0,?\s*\)\}/,
   );
   assert.doesNotMatch(dashboard, /insight\.sentiment_score\s*=/);
 });

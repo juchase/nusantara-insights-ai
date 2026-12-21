@@ -1,5 +1,7 @@
 import hmac
+import logging
 import os
+import uuid
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException
 from sqlalchemy import text
@@ -13,6 +15,7 @@ from app.services.canonical_insight_generator import (
     resolve_adapter_mapping_context,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -76,8 +79,22 @@ def generate_insight_from_saved_forecast(
             status_code=exc.status_code,
             detail={"code": exc.code, "message": str(exc)},
         ) from exc
-    except Exception:
+    except Exception as exc:
         db.rollback()
-        raise
+        error_id = str(uuid.uuid4())
+        logger.exception(
+            "insight_generation_unexpected_failure",
+            extra={
+                "error_id": error_id,
+                "product_id": product_id,
+                "frequency": frequency,
+                "scope": body.get("scope"),
+                "exception_type": type(exc).__name__,
+            },
+        )
+        raise HTTPException(
+            status_code=500,
+            detail={"code": "INSIGHT_INTERNAL_ERROR", "error_id": error_id},
+        ) from exc
 
     return result.response

@@ -239,6 +239,8 @@ export async function GET(
       : confidenceAvailable ? "red" : "gray";
 
       return NextResponse.json({
+      // Stable persisted identity is part of the reader contract.
+      id: insight.id,
       executive_summary: sentimentView.executive_summary,
       summary: sentimentView.summary,
       health_score: sentimentView.health_score,

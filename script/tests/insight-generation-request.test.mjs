@@ -6,6 +6,7 @@ import {
   InsightGenerationRequestError,
   normalizeInsightGenerationRequest,
 } from "../../lib/insight-generation-request.mjs";
+import { hasPersistedInsightContext } from "../../lib/dashboard-insight-context.mjs";
 
 test("SALES_ONLY generation does not require mapping identity", () => {
   assert.deepEqual(
@@ -62,4 +63,32 @@ test("Next.js Insight API scopes the Sales Product to the session and forwards n
   assert.match(route, /AMBIGUOUS_MAPPING:[\s\S]*?status:\s*409/);
   assert.match(route, /MAPPING_NOT_FOUND:[\s\S]*?status:\s*404/);
   assert.match(route, /MAPPING_NOT_VALID:[\s\S]*?status:\s*409/);
+});
+
+
+test("Insight generation button distinguishes a new context from an existing context", async () => {
+  const page = await readFile(new URL("../../app/dashboard/insight/page.tsx", import.meta.url), "utf8");
+  assert.match(page, /const generationMappingId = generationScope === "MAPPED_COMBINED"/);
+  assert.match(page, /hasPersistedInsightContext\(selectedProduct, productContexts, \{[\s\S]*frequency: selectedFrequency,[\s\S]*scope: generationScope,[\s\S]*productMappingId: generationMappingId/);
+  assert.match(page, /const generateButtonLabel = hasExistingGenerationContext \? "Generate Ulang" : "Generate Insight"/);
+  assert.match(page, /generating \? "Memproses\.\.\." : generateButtonLabel/);
+  assert.match(page, /typeof payload\?\.id !== "string"/);
+  assert.match(page, /generationId: payload\.id/);
+  assert.match(page, /matchingIndex === -1[\s\S]*contexts: contexts\.map/);
+});
+
+test("generation label treats synthetic options as new and persisted rows as existing", () => {
+  const target = { frequency: "D", scope: "SALES_ONLY", productMappingId: null };
+  assert.equal(hasPersistedInsightContext("product-1", [{ ...target, generationId: null }], target), false);
+  assert.equal(hasPersistedInsightContext("product-1", [{ ...target, generationId: "insight-1" }], target), true);
+  assert.equal(hasPersistedInsightContext("product-1", [{ ...target, generationId: "insight-1", frequency: "W" }], target), false);
+});
+
+test("both Dashboard entry points label generation based on persisted context identity", async () => {
+  for (const file of ["../../app/dashboard/page.tsx", "../../app/dashboard/insight/page.tsx"]) {
+    const page = await readFile(new URL(file, import.meta.url), "utf8");
+    assert.match(page, /hasPersistedInsightContext\(/);
+    assert.match(page, /const generateButtonLabel = hasExistingGenerationContext \? "Generate Ulang" : "Generate Insight"/);
+    assert.match(page, /generating \? "Memproses\.\.\." : generateButtonLabel/);
+  }
 });

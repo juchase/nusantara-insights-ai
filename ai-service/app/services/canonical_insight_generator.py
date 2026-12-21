@@ -899,6 +899,12 @@ def generate_canonical_insight(
     persisted = persistence.persisted_record
 
     response = {
+        # The API returns this response directly. Include the persisted row
+        # identity and canonical reader context so clients can safely reload
+        # the exact generated snapshot after POST succeeds.
+        "id": insight_id,
+        "freq": persisted["freq"],
+        "productMappingId": active_context["product_mapping_id"],
         "executive_summary": executive,
         "summary": summary,
         "health_score": health["score"],

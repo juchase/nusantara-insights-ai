@@ -7,7 +7,7 @@ import {
   buildProductRoleFilters,
 } from "@/lib/product-dataset-role-counts.mjs";
 import {
-  addWeeklyGenerationOptions,
+  addSalesInsightGenerationOptions,
   buildProductInsightContexts,
 } from "@/lib/product-insight-contexts.mjs";
 
@@ -86,7 +86,7 @@ export async function GET() {
         ownerUserId,
       );
       const productCounts = product._count as { sales?: number } | undefined;
-      const contexts = addWeeklyGenerationOptions(persistedContexts, {
+      const contexts = addSalesInsightGenerationOptions(persistedContexts, {
         hasSales: product.datasetType === "SALES" && Number(productCounts?.sales ?? 0) > 0,
       });
       return {

@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import {
-  addWeeklyGenerationOptions,
+  addSalesInsightGenerationOptions,
   buildProductInsightContexts,
 } from "../../lib/product-insight-contexts.mjs";
 import { buildProductRoleFilters } from "../../lib/product-dataset-role-counts.mjs";
@@ -223,9 +223,37 @@ test("GET /api/products keeps legacy insights and returns the full contexts list
 });
 
 
+
+test("eligible SALES products expose missing daily and weekly SALES_ONLY generation options", () => {
+  const contexts = addSalesInsightGenerationOptions([], { hasSales: true });
+  assert.deepEqual(
+    contexts.map((item) => [item.frequency, item.scope, item.productMappingId, item.generationId]),
+    [
+      ["D", "SALES_ONLY", null, null],
+      ["W", "SALES_ONLY", null, null],
+    ],
+  );
+});
+
+test("mapped products also expose daily SALES_ONLY without inventing a mapping", () => {
+  const dailyMapped = buildProductInsightContexts([mappedInsight()], owner);
+  const contexts = addSalesInsightGenerationOptions(dailyMapped, { hasSales: true });
+  assert.deepEqual(
+    contexts.map((item) => [item.frequency, item.scope, item.productMappingId]),
+    [
+      ["D", "MAPPED_COMBINED", "mapping-1"],
+      ["D", "SALES_ONLY", null],
+      ["W", "MAPPED_COMBINED", "mapping-1"],
+      ["W", "SALES_ONLY", null],
+    ],
+  );
+  assert.equal(contexts.find((item) => item.frequency === "D" && item.scope === "SALES_ONLY").generationId, null);
+  assert.equal(contexts.find((item) => item.frequency === "W" && item.scope === "MAPPED_COMBINED").generationId, null);
+});
+
 test("weekly generation options are exposed for SALES products without inventing mappings", () => {
   const daily = buildProductInsightContexts([salesInsight(), mappedInsight()], owner);
-  const contexts = addWeeklyGenerationOptions(daily, { hasSales: true });
+  const contexts = addSalesInsightGenerationOptions(daily, { hasSales: true });
   assert.deepEqual(
     contexts.filter((item) => item.frequency === "W").map((item) => [item.scope, item.productMappingId]),
     [["MAPPED_COMBINED", "mapping-1"], ["SALES_ONLY", null]],
@@ -237,7 +265,7 @@ test("weekly generation options are exposed for SALES products without inventing
 
 test("weekly generation options are not exposed without SALES rows", () => {
   const daily = buildProductInsightContexts([salesInsight(), mappedInsight()], owner);
-  assert.deepEqual(addWeeklyGenerationOptions(daily, { hasSales: false }), daily);
+  assert.deepEqual(addSalesInsightGenerationOptions(daily, { hasSales: false }), daily);
 });
 
 test("persisted weekly contexts are not duplicated by generation options", () => {
@@ -247,7 +275,7 @@ test("persisted weekly contexts are not duplicated by generation options", () =>
     salesInsight({ id: "sales-weekly", freq: "W" }),
     mappedInsight({ id: "mapped-weekly", freq: "W" }),
   ], owner);
-  const contexts = addWeeklyGenerationOptions(dailyAndWeekly, { hasSales: true });
+  const contexts = addSalesInsightGenerationOptions(dailyAndWeekly, { hasSales: true });
   assert.equal(contexts.filter((item) => item.frequency === "W" && item.scope === "SALES_ONLY").length, 1);
   assert.equal(contexts.filter((item) => item.frequency === "W" && item.scope === "MAPPED_COMBINED").length, 1);
 });
