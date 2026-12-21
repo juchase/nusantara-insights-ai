@@ -81,3 +81,25 @@ def test_weekly_arima_returns_valid_forecast():
     assert forecast.shape == (4,)
     assert np.isfinite(forecast).all()
     assert (forecast >= 0).all()
+
+
+@pytest.mark.parametrize(
+    ("model_name", "frequency", "expected"),
+    [
+        ("sma", "D", 5.0),
+        ("sma", "W", 5.0),
+        ("wma", "D", 6.0),
+        ("wma", "W", 6.0),
+    ],
+)
+def test_moving_average_uses_window_seven_for_daily_and_weekly(
+    model_name, frequency, expected
+):
+    history = [1, 2, 3, 4, 5, 6, 7, 8]
+    forecast = run_forecast_model(
+        model_name=model_name,
+        y_train=history,
+        horizon=1,
+        frequency=frequency,
+    )
+    assert forecast[0] == pytest.approx(expected)

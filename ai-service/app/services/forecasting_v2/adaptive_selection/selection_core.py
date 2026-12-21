@@ -85,6 +85,9 @@ class ModelEvaluation:
     wape: float | None
     n_predictions: int
     folds: int
+    # Per-fold MAE is audit-only diagnostics and does not affect ranking.
+    # Empty keeps compatibility with offline fixtures that only carry pooled metrics.
+    fold_mae: tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -94,6 +94,18 @@ def adaptive_result(frequency="W", status="success", selected="wma"):
         data_points=20,
         evaluated_at=datetime.now(timezone.utc),
         candidate_results=tuple(),
+        candidate_diagnostics=({
+            "candidate_name": "wma",
+            "evaluation_status": "success",
+            "failure_reason": None,
+            "pooled_mae": 1.5,
+            "pooled_rmse": 2.0,
+            "pooled_wape": 12.0,
+            "n_predictions": 8,
+            "fold_mae": [1.0, 2.0],
+            "beats_naive_all_folds": True,
+            "rejection_reason": None,
+        },),
     )
 
 
@@ -109,6 +121,7 @@ class SelectionServiceTests(unittest.TestCase):
 
         self.assertEqual(db.flush_count, 1)
         self.assertEqual(resolution.strategy, "static_registry")
+        self.assertEqual(resolution.diagnostics_status, "not_applicable")
         self.assertEqual(resolution.selection.model_name, "sma")
         self.assertEqual(resolution.evaluation_status, "success")
         self.assertEqual(resolution.evaluation_version, STATIC_REGISTRY_EVALUATION_VERSION)
@@ -130,6 +143,9 @@ class SelectionServiceTests(unittest.TestCase):
         self.assertEqual(resolution.evaluation_version, ADAPTIVE_EVALUATION_VERSION)
         self.assertEqual(db.row["evaluationVersion"], ADAPTIVE_EVALUATION_VERSION)
         self.assertEqual(db.row["strategy"], "adaptive_selection")
+        self.assertTrue(resolution.diagnostics_available)
+        self.assertEqual(resolution.diagnostics_status, "available")
+        self.assertEqual(resolution.candidate_diagnostics[0]["candidate_name"], "wma")
 
     def test_old_weekly_selection_is_recalculated_after_iso_version_change(self):
         old = {
@@ -165,6 +181,9 @@ class SelectionServiceTests(unittest.TestCase):
             second = service.resolve_selection(db, "product-1", "W", [1] * 20)
 
         self.assertEqual(first.selection.model_name, second.selection.model_name)
+        self.assertFalse(first.diagnostics_available)
+        self.assertEqual(first.diagnostics_status, "not_persisted")
+        self.assertEqual(first.candidate_diagnostics, ())
         self.assertEqual(first.decision_recorded_at, second.decision_recorded_at)
         self.assertEqual(db.flush_count, 0)
 
@@ -280,6 +299,8 @@ class SelectionServiceTests(unittest.TestCase):
         self.assertEqual(payload["strategy"], "static_registry")
         self.assertEqual(payload["model_selected"], "sma")
         self.assertEqual(payload["evaluation_version"], STATIC_REGISTRY_EVALUATION_VERSION)
+        self.assertEqual(payload["selection_diagnostics_status"], "not_applicable")
+        self.assertEqual(payload["selection_diagnostics"], [])
         self.assertEqual(payload["decision_recorded_at"], now.isoformat().replace("+00:00", "Z"))
 
 

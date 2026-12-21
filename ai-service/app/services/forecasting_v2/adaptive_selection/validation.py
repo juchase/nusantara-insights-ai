@@ -39,6 +39,7 @@ def evaluate_model(
 
     actual_all: list[float] = []
     predicted_all: list[float] = []
+    fold_mae: list[float] = []
     successful_folds = 0
 
     for fold in fold_specs:
@@ -50,8 +51,11 @@ def evaluate_model(
             horizon=horizon,
             frequency=frequency,
         )
-        actual_all.extend(float(value) for value in actual)
-        predicted_all.extend(float(value) for value in predicted)
+        actual_values = np.asarray(actual, dtype=float)
+        predicted_values = np.asarray(predicted, dtype=float)
+        actual_all.extend(float(value) for value in actual_values)
+        predicted_all.extend(float(value) for value in predicted_values)
+        fold_mae.append(float(np.mean(np.abs(actual_values - predicted_values))))
         successful_folds += 1
 
     if successful_folds != folds:
@@ -65,10 +69,17 @@ def evaluate_model(
         wape=wape,
         n_predictions=len(actual_all),
         folds=successful_folds,
+        fold_mae=tuple(fold_mae),
     )
 
 
-def evaluate_candidates(history, frequency: str) -> tuple[ModelEvaluation | None, list[ModelEvaluation], str]:
+def evaluate_candidates_with_diagnostics(history, frequency: str):
+    """Evaluate production candidates and retain audit-only candidate outcomes.
+
+    Diagnostics are observational: they do not participate in ranking or
+    selection. The legacy three-value ``evaluate_candidates`` contract below
+    remains available to existing callers.
+    """
     values = np.asarray(history, dtype=float)
     if values.ndim != 1 or not np.isfinite(values).all() or (values < 0).any():
         raise ValueError("Histori harus berupa array 1D dengan demand non-negatif dan finite.")
@@ -78,17 +89,107 @@ def evaluate_candidates(history, frequency: str) -> tuple[ModelEvaluation | None
     horizon = HORIZONS[frequency]
     required_points = MIN_TRAIN_POINTS[frequency] + MIN_VALIDATION_FOLDS * horizon
     if len(values) < required_points:
-        return None, [], f"insufficient_history:{len(values)}<{required_points}"
+        reason = f"insufficient_history:{len(values)}<{required_points}"
+        return None, [], reason, []
 
     results: list[ModelEvaluation] = []
-    for model_name in get_candidate_models(frequency, len(values)):
+    failures: dict[str, str] = {}
+    candidate_names = get_candidate_models(frequency, len(values))
+    for model_name in candidate_names:
         try:
             results.append(evaluate_model(model_name, values, frequency))
-        except Exception:  # candidate failure must not stop other candidates
-            continue
+        except Exception as exc:  # keep candidate failures visible without stopping selection
+            message = str(exc).strip().replace("\n", " ")[:300]
+            failures[model_name] = f"{type(exc).__name__}: {message}" if message else type(exc).__name__
 
     if not results:
-        return None, [], "all_candidate_models_failed"
+        diagnostics = [
+            {
+                "candidate_name": name,
+                "evaluation_status": "failed",
+                "failure_reason": failures.get(name, "candidate_not_evaluated"),
+                "pooled_mae": None,
+                "pooled_rmse": None,
+                "pooled_wape": None,
+                "n_predictions": 0,
+                "fold_mae": [],
+                "beats_naive_all_folds": None,
+                "rejection_reason": "candidate_evaluation_failed",
+            }
+            for name in candidate_names
+        ]
+        return None, [], "all_candidate_models_failed", diagnostics
 
     ranked, reason = rank_production_evaluations(results)
-    return ranked[0], ranked, reason
+    best = ranked[0] if ranked else None
+    naive = next((item for item in results if item.model_name == "naive"), None)
+    diagnostics = []
+    for name in candidate_names:
+        evaluation = next((item for item in results if item.model_name == name), None)
+        if evaluation is None:
+            diagnostics.append({
+                "candidate_name": name,
+                "evaluation_status": "failed",
+                "failure_reason": failures.get(name, "candidate_not_evaluated"),
+                "pooled_mae": None,
+                "pooled_rmse": None,
+                "pooled_wape": None,
+                "n_predictions": 0,
+                "fold_mae": [],
+                "beats_naive_all_folds": None,
+                "rejection_reason": "candidate_evaluation_failed",
+            })
+            continue
+
+        comparable = bool(
+            naive is not None
+            and evaluation.model_name != "naive"
+            and len(evaluation.fold_mae) == naive.folds
+            and evaluation.folds == naive.folds
+        )
+        # The baseline is not compared against itself. Use null so consumers
+        # can distinguish "baseline" from a non-Naive candidate that won.
+        beats_naive = (
+            all(candidate < baseline for candidate, baseline in zip(evaluation.fold_mae, naive.fold_mae))
+            if comparable else None
+        )
+        if evaluation.model_name == "naive":
+            rejection = "selected_baseline" if best and best.model_name == name else "baseline_candidate"
+        elif best and best.model_name == name:
+            rejection = None
+        elif beats_naive is False:
+            rejection = "does_not_beat_naive_all_folds"
+        elif best is None:
+            rejection = "no_selection"
+        else:
+            rejection = "ranked_below_selected_candidate"
+
+        diagnostics.append({
+            "candidate_name": name,
+            "evaluation_status": "success",
+            "failure_reason": None,
+            "pooled_mae": evaluation.mae,
+            "pooled_rmse": evaluation.rmse,
+            "pooled_wape": evaluation.wape,
+            "n_predictions": evaluation.n_predictions,
+            "fold_mae": list(evaluation.fold_mae),
+            "beats_naive_all_folds": beats_naive,
+            "rejection_reason": rejection,
+        })
+
+    return best, ranked, reason, diagnostics
+
+
+class CandidateEvaluationOutput(tuple):
+    """Three-item legacy tuple with an additive diagnostics attribute."""
+
+    def __new__(cls, best, ranked, reason, diagnostics=()):
+        instance = super().__new__(cls, (best, ranked, reason))
+        instance.diagnostics = tuple(diagnostics)
+        return instance
+
+
+def evaluate_candidates(history, frequency: str) -> tuple[ModelEvaluation | None, list[ModelEvaluation], str]:
+    """Backward-compatible three-item result with optional audit diagnostics."""
+    best, ranked, reason, diagnostics = evaluate_candidates_with_diagnostics(history, frequency)
+    return CandidateEvaluationOutput(best, ranked, reason, diagnostics)

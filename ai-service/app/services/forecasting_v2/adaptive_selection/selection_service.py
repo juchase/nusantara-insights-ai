@@ -39,6 +39,9 @@ class SelectionResolution:
     evaluation_version: str
     evaluated_at: datetime | None
     decision_recorded_at: datetime | None
+    candidate_diagnostics: tuple[dict, ...] = ()
+    diagnostics_available: bool = False
+    diagnostics_status: str = "unavailable"
 
 
 def _get_static_selection(product_id: str, frequency: str) -> ModelSelection | None:
@@ -255,6 +258,11 @@ def _as_resolution(saved, product_id: str, frequency: str) -> SelectionResolutio
         evaluation_version=str(saved["evaluationVersion"]),
         evaluated_at=saved["evaluatedAt"] if saved["strategy"] == "adaptive_selection" else None,
         decision_recorded_at=saved["updatedAt"],
+        diagnostics_status=(
+            "not_applicable"
+            if str(saved["strategy"]) == "static_registry"
+            else "not_persisted"
+        ),
     )
 
 
@@ -277,4 +285,13 @@ def resolve_selection(db, product_id: str, frequency: str, history, dates=None) 
     _save_adaptive_selection(db, product_id, frequency, result, fingerprint)
     db.flush()
     refreshed = _load_saved_selection(db, product_id, frequency)
-    return _as_resolution(refreshed, product_id, frequency)
+    resolution = _as_resolution(refreshed, product_id, frequency)
+    # Candidate diagnostics are returned for this live evaluation only. They
+    # are intentionally not persisted in the selection table or used by policy.
+    from dataclasses import replace
+    return replace(
+        resolution,
+        candidate_diagnostics=tuple(result.candidate_diagnostics),
+        diagnostics_available=bool(result.candidate_diagnostics),
+        diagnostics_status="available" if result.candidate_diagnostics else "unavailable",
+    )

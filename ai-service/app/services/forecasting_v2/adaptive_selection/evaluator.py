@@ -22,11 +22,14 @@ class AdaptiveSelectionResult:
     data_points: int
     evaluated_at: datetime
     candidate_results: tuple[ModelEvaluation, ...]
+    candidate_diagnostics: tuple[dict, ...] = ()
 
 
 def run_adaptive_evaluation(history, frequency: str) -> AdaptiveSelectionResult:
     data_points = len(history)
-    best, evaluations, reason = evaluate_candidates(history, frequency)
+    evaluation_output = evaluate_candidates(history, frequency)
+    best, evaluations, reason = evaluation_output
+    diagnostics = getattr(evaluation_output, "diagnostics", ())
     now = datetime.now(timezone.utc)
 
     if best is None:
@@ -42,6 +45,7 @@ def run_adaptive_evaluation(history, frequency: str) -> AdaptiveSelectionResult:
             data_points=data_points,
             evaluated_at=now,
             candidate_results=tuple(),
+            candidate_diagnostics=tuple(diagnostics),
         )
 
     return AdaptiveSelectionResult(
@@ -56,4 +60,5 @@ def run_adaptive_evaluation(history, frequency: str) -> AdaptiveSelectionResult:
         data_points=data_points,
         evaluated_at=now,
         candidate_results=tuple(evaluations),
+        candidate_diagnostics=tuple(diagnostics),
     )

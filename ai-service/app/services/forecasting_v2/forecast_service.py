@@ -118,6 +118,12 @@ def run_forecast_v2(product_id: str, frequency: str, stage_context_payload: dict
             "fallback_used": result.fallback_used,
             "selection_reason": result.selection_reason, "evaluation_status": result.evaluation_status,
             "evaluation_version": resolution.evaluation_version,
+            "selection_diagnostics_status": (
+                "not_applicable"
+                if resolution.strategy == "static_registry"
+                else resolution.diagnostics_status
+            ),
+            "selection_diagnostics": list(resolution.candidate_diagnostics),
             "evaluated_at": datetime_to_iso(resolution.evaluated_at),
             "decision_recorded_at": datetime_to_iso(resolution.decision_recorded_at),
             "data_points": len(history), "totalInserted": total_inserted,

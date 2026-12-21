@@ -231,3 +231,65 @@ def test_save_predictions_regression_fraction_is_not_rounded_to_zero():
     assert record["pred_value"] != 0
     assert record["pred_upper"] == 0.592857
     assert record["pred_lower"] == 0.192857
+
+
+def test_save_predictions_writes_complete_forecast_generation_provenance():
+    db = RecordingDb()
+    provenance = {
+        "forecast_generation_id": "generation-1",
+        "forecast_stage_id": "stage-1",
+        "forecast_input_fingerprint": "a" * 64,
+        "successful_attempt_id": "attempt-1",
+    }
+
+    save_predictions(
+        db=db,
+        product_id="product-1",
+        forecast_dates=[date(2024, 1, 4)],
+        forecast_values=[4.5],
+        model_version="forecasting_v2:D:naive",
+        frequency="D",
+        provenance=provenance,
+    )
+
+    insert_sql, records = db.calls[1]
+    assert '"forecastGenerationId"' in insert_sql
+    assert '"forecastStageId"' in insert_sql
+    assert '"forecastInputFingerprint"' in insert_sql
+    assert '"successfulAttemptId"' in insert_sql
+    assert records[0]["forecast_generation_id"] == "generation-1"
+    assert records[0]["forecast_stage_id"] == "stage-1"
+    assert records[0]["forecast_input_fingerprint"] == "a" * 64
+    assert records[0]["successful_attempt_id"] == "attempt-1"
+
+
+def test_save_predictions_keeps_manual_forecast_provenance_null():
+    db = RecordingDb()
+    save_predictions(
+        db=db,
+        product_id="product-1",
+        forecast_dates=[date(2024, 1, 4)],
+        forecast_values=[4.5],
+        model_version="forecasting_v2:D:naive",
+        frequency="D",
+    )
+    record = db.calls[1][1][0]
+    assert record["forecast_generation_id"] is None
+    assert record["forecast_stage_id"] is None
+    assert record["forecast_input_fingerprint"] is None
+    assert record["successful_attempt_id"] is None
+
+
+def test_save_predictions_rejects_partial_generation_provenance():
+    db = RecordingDb()
+    with pytest.raises(ValueError, match="provenance harus lengkap"):
+        save_predictions(
+            db=db,
+            product_id="product-1",
+            forecast_dates=[date(2024, 1, 4)],
+            forecast_values=[4.5],
+            model_version="forecasting_v2:D:naive",
+            frequency="D",
+            provenance={"forecast_generation_id": "generation-1"},
+        )
+    assert db.calls == []

@@ -26,3 +26,5 @@ spacy-pkuseg
 
 # Prophet interactive plotting support
 plotly
+
+statsmodels
